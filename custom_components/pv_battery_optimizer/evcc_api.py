@@ -100,6 +100,16 @@ def parse_state(state: dict[str, Any]) -> LiveState:
     )
 
 
+class EvccRejectedError(EvccError):
+    """evcc rejected the request (HTTP 4xx other than 401)."""
+
+
+# evcc 0.320.0 renamed the battery mode "hold" to "holddischarge" (same
+# meaning: no discharging) and rejects the old name. Older versions only
+# know "hold". Tried in this order, the accepted name is remembered.
+HOLD_MODE_NAMES = ("holddischarge", "hold")
+
+
 class EvccClient:
     """evcc REST API client.
 
@@ -115,6 +125,7 @@ class EvccClient:
         self._base = base_url.rstrip("/")
         self._password = password or None
         self._token: str | None = None
+        self._hold_name: str | None = None
 
     async def login(self) -> None:
         if not self._password:
@@ -148,8 +159,12 @@ class EvccClient:
                     raise EvccAuthError("evcc authentication required")
                 if resp.status == 404 and allow_404:
                     return None
-                resp.raise_for_status()
                 text = await resp.text()
+                if 400 <= resp.status < 500:
+                    raise EvccRejectedError(
+                        f"evcc rejected {method} {path}: HTTP {resp.status} {text.strip()[:200]}"
+                    )
+                resp.raise_for_status()
         except aiohttp.ClientError as err:
             raise EvccError(f"evcc request {method} {path} failed: {err}") from err
         # don't rely on the Content-Type header
@@ -177,8 +192,22 @@ class EvccClient:
 
     async def set_battery_mode(self, mode: str) -> None:
         """Set external battery mode. evcc resets it after 60 s, so this has
-        to be called periodically."""
-        await self._request("POST", f"batterymode/{mode}")
+        to be called periodically.
+
+        ``hold`` is sent under the name the evcc version understands."""
+        if mode != "hold":
+            await self._request("POST", f"batterymode/{mode}")
+            return
+        names = sorted(HOLD_MODE_NAMES, key=lambda n: n != self._hold_name)
+        for i, name in enumerate(names):
+            try:
+                await self._request("POST", f"batterymode/{name}")
+            except EvccRejectedError:
+                if i == len(names) - 1:
+                    raise
+                continue
+            self._hold_name = name
+            return
 
     async def clear_battery_mode(self) -> None:
         """Hand battery control back to evcc."""

@@ -155,7 +155,7 @@ async def setup_entry(
         }
     mock_evcc(aioclient_mock, hours=rate_hours)
     aioclient_mock.post(f"{URL}/api/batterymode/normal", json=1)
-    aioclient_mock.post(f"{URL}/api/batterymode/hold", json=2)
+    aioclient_mock.post(f"{URL}/api/batterymode/holddischarge", json=2)
     aioclient_mock.post(f"{URL}/api/batterymode/charge", json=3)
     aioclient_mock.delete(f"{URL}/api/batterymode", json=0)
 
@@ -229,7 +229,8 @@ async def test_active_control_sends_mode_and_releases(
     )
     planned = hass.states.get("sensor.pv_battery_optimizer_planned_battery_mode").state
     posts = [c for c in aioclient_mock.mock_calls if c[0] == "POST"]
-    assert posts and str(posts[-1][1]).endswith(f"/api/batterymode/{planned}")
+    sent = {"hold": "holddischarge"}.get(planned, planned)
+    assert posts and str(posts[-1][1]).endswith(f"/api/batterymode/{sent}")
     assert hass.states.get("switch.pv_battery_optimizer_active_control").state == "on"
 
     await hass.services.async_call(
@@ -477,3 +478,41 @@ async def test_open_meteo_down_falls_back_to_forecast(
         "hold",
         "charge",
     )
+@pytest.mark.parametrize(
+    ("rejected", "accepted"),
+    [
+        ("hold", "holddischarge"),  # evcc >= 0.320.0
+        ("holddischarge", "hold"),  # older evcc
+    ],
+)
+async def test_hold_mode_name_follows_evcc_version(
+    hass: HomeAssistant, aioclient_mock, rejected: str, accepted: str
+) -> None:
+    from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+    from custom_components.pv_battery_optimizer.evcc_api import EvccClient
+
+    aioclient_mock.post(f"{URL}/api/batterymode/{rejected}", status=400, text="invalid mode")
+    aioclient_mock.post(f"{URL}/api/batterymode/{accepted}", json=2)
+    client = EvccClient(async_get_clientsession(hass), URL, None)
+
+    await client.set_battery_mode("hold")
+    await client.set_battery_mode("hold")
+    posts = [str(c[1]).rsplit("/", 1)[-1] for c in aioclient_mock.mock_calls if c[0] == "POST"]
+    if accepted == "holddischarge":
+        assert posts == ["holddischarge", "holddischarge"]
+    else:
+        # first tries the new name, then remembers the old one
+        assert posts == ["holddischarge", "hold", "hold"]
+
+
+async def test_hold_mode_rejected_under_both_names(hass: HomeAssistant, aioclient_mock) -> None:
+    from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+    from custom_components.pv_battery_optimizer.evcc_api import EvccClient, EvccError
+
+    aioclient_mock.post(f"{URL}/api/batterymode/holddischarge", status=400)
+    aioclient_mock.post(f"{URL}/api/batterymode/hold", status=400)
+    client = EvccClient(async_get_clientsession(hass), URL, None)
+    with pytest.raises(EvccError):
+        await client.set_battery_mode("hold")

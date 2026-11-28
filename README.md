@@ -18,6 +18,7 @@ battery mode.
   - Optimizer: dynamic program (SoC resolution configurable, default 0.05 kWh; charge slots may be used partially) over battery SoC choosing `normal` / `hold` / `charge` for each slot to minimise grid cost, including efficiency losses and battery wear. Energy left at the end of the horizon is valued only at the cheapest price, so it never charges "just in case".
 - **Control (every 20 s, only when the *Active control* switch is on)**
   - `POST /api/batterymode/{mode}`. evcc resets this after 60 s, so if HA stops, evcc takes control back automatically.
+  - evcc 0.320.0 renamed the mode `hold` to `holddischarge`. The integration sends whichever name the running evcc accepts, so old and new versions both work. Its own sensors keep calling the mode `hold`.
   - In a `charge` slot it switches to `hold` as soon as the planned SoC is reached, so the battery is never charged past the plan.
   - Turning the switch off calls `DELETE /api/batterymode`.
   - The external mode overrides evcc's "prevent discharge during fast charging". Option `ev_discharge_policy` decides whether the optimizer may use the battery for the EV (`optimize`) or never does (`block`).
