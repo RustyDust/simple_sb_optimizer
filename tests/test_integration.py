@@ -274,6 +274,8 @@ async def test_evening_plan_snapshot_and_diagnostics(
     assert "password" not in diag["entry"]["data"]
     assert diag["current_plan"]["rows"]
     day = diag["plan_vs_reality"]["2026-11-20"]
+    assert day["pv_source"] == "forecast"
+    assert day["options_changed"] == {}
     summary = day["summary"]
     assert summary["hours_evaluated"] >= 2
     assert summary["pv_actual"] > 0
@@ -516,3 +518,47 @@ async def test_hold_mode_rejected_under_both_names(hass: HomeAssistant, aioclien
     client = EvccClient(async_get_clientsession(hass), URL, None)
     with pytest.raises(EvccError):
         await client.set_battery_mode("hold")
+
+
+PLAN_ROW = {
+    "start": "2026-11-19T12:00:00+00:00", "mode": "hold", "price": 0.3, "pv": 0.5,
+    "load": 0.2, "ev": 0.0, "soc": 30.0, "grid": 0.0,
+}
+
+
+@pytest.mark.parametrize(
+    "stored_data",
+    [
+        {
+            "plans": {
+                # saved by an older version: no pv_source_used, other settings
+                "2026-11-19": {
+                    "created": "2026-11-18T20:00:00+00:00",
+                    "soc_start": 20.0,
+                    "options": {**DEFAULT_OPTIONS, "pv_source": "average", "min_soc": 3.0},
+                    "terminal_price": 0.2,
+                    "savings": 0.1,
+                    "rows": [PLAN_ROW],
+                },
+                "2026-11-20": {
+                    "created": "2026-11-19T20:00:00+00:00",
+                    "soc_start": 20.0,
+                    "options": DEFAULT_OPTIONS,
+                    "pv_source_used": "forecast (fallback)",
+                    "terminal_price": 0.2,
+                    "savings": 0.1,
+                    "rows": [{**PLAN_ROW, "start": "2026-11-20T12:00:00+00:00"}],
+                },
+            }
+        }
+    ],
+)
+async def test_plan_vs_reality_shows_pv_source_and_changed_options(
+    hass: HomeAssistant, setup_entry
+) -> None:
+    result = await setup_entry.runtime_data.async_evaluate_plans()
+    old, new = result["2026-11-19"], result["2026-11-20"]
+    assert old["pv_source"] == "average"
+    assert old["options_changed"] == {"pv_source": "average", "min_soc": 3.0}
+    assert new["pv_source"] == "forecast (fallback)"
+    assert new["options_changed"] == {}

@@ -256,7 +256,7 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
 
         slots = self._build_slots(now, horizon_end, grid_rates, feedin_rates, pv, load, live)
         plan = await self.hass.async_add_executor_job(optimize, slots, soc_kwh, params)
-        await self._async_snapshot_plan(now, plan, live.soc_percent, horizon_end)
+        await self._async_snapshot_plan(now, plan, live.soc_percent, horizon_end, pv_source)
 
         day_end = now + timedelta(hours=24)
         return OptimizerData(
@@ -429,7 +429,12 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
     # ------------------------------------------------------- plan vs. reality
 
     async def _async_snapshot_plan(
-        self, now: datetime, plan: Plan, soc_percent: float, horizon_end: datetime
+        self,
+        now: datetime,
+        plan: Plan,
+        soc_percent: float,
+        horizon_end: datetime,
+        pv_source: str,
     ) -> None:
         """Keep the first plan after PLAN_SNAPSHOT_HOUR that covers all of
         tomorrow - it contains tonight's charging decisions."""
@@ -447,6 +452,7 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
             "created": now.isoformat(),
             "soc_start": soc_percent,
             "options": dict(self.options),
+            "pv_source_used": pv_source,
             "terminal_price": plan.terminal_price,
             "savings": round(plan.savings, 4),
             "rows": plan_rows(plan, self.params.capacity_kwh),
@@ -491,8 +497,20 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
             if ev_entity := data.get(CONF_EV_ENERGY_ENTITY):
                 ev = await async_hourly_energy(self.hass, ev_entity, start, end)
             house_only = {ts: max(0.0, kwh - ev.get(ts, 0.0)) for ts, kwh in house.items()}
+            options = snapshot.get("options", {})
             result[day] = {
                 "created": snapshot["created"],
+                # PV forecast the plan was based on; plans saved before this
+                # was recorded show the configured source instead
+                "pv_source": snapshot.get(
+                    "pv_source_used", options.get(CONF_PV_SOURCE, DEFAULT_OPTIONS[CONF_PV_SOURCE])
+                ),
+                # settings at the time of the plan that differ from today's
+                "options_changed": {
+                    key: value
+                    for key, value in options.items()
+                    if self.options.get(key) != value
+                },
                 "soc_start": snapshot["soc_start"],
                 "planned_savings": snapshot["savings"],
                 **evaluate_plan(rows, pv, house_only, ev, soc_log, now),

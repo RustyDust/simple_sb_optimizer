@@ -164,6 +164,8 @@ The integration keeps two records for later comparison:
 To compare, go to *Settings → Devices & services → PV Battery Optimizer → ⋮ → Download diagnostics*. The JSON file contains:
 
 - `plan_vs_reality`: for each saved evening plan, keyed by the day it was made for:
+  - `pv_source`: the PV forecast the plan was based on (`forecast`, `open_meteo`, `average`, or `… (fallback)` if the chosen one was unavailable). For plans saved before 0.2.0 beta 4 this is the configured source.
+  - `options_changed`: settings at the time of the plan that differ from the current ones, with their old values. Empty if nothing has changed since.
   - `hours`: for each hour, the planned and actual values of `pv`, `house` (load without EV), `ev`, and the battery level at the end of the hour (`soc_end_plan` / `soc_end_actual`). Actual energies come from the recorder statistics of the configured sensors. The battery level comes from the integration's own log.
   - `summary`: totals over all complete hours that are over, plus the mean and largest deviation of the battery level. A positive deviation means the battery was fuller than planned.
   - Hours the plan covers only partly (e.g. the first hour of a plan made at 21:07) are listed with `partial: true` and left out of the summary.
