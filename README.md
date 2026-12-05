@@ -1,7 +1,7 @@
 # PV Battery Optimizer (Home Assistant custom integration)
 
 [![CI](https://github.com/RustyDust/simple_sb_optimizer/actions/workflows/ci.yml/badge.svg)](https://github.com/RustyDust/simple_sb_optimizer/actions/workflows/ci.yml)
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/docs/faq/custom_repositories/)
+[![Marketplace / HACS: custom repository](https://img.shields.io/badge/Marketplace%20%2F%20HACS-custom%20repository-41BDF5.svg)](#installation)
 
 Plans when to charge the home battery from the grid, and how much, using
 dynamic prices (from evcc/Tibber), a corrected PV forecast and a load forecast
@@ -28,12 +28,36 @@ battery mode.
 
 Requires Home Assistant 2026.10 or newer.
 
-1. Install the integration, either way:
-   - **HACS (recommended):** in HACS, open *⋮ → Custom repositories* and add `https://github.com/RustyDust/simple_sb_optimizer` with type *Integration*. Then search for *PV Battery Optimizer*, download it, and restart HA. Updates then show up in HACS.
-   - **Manually:** copy `custom_components/pv_battery_optimizer` into the `custom_components` folder of your HA config and restart HA.
+1. Install the integration in one of the ways described below.
 2. Add the integration (Settings → Devices & services → Add integration → *PV Battery Optimizer*).
 3. Adjust the options (see below). Pay particular attention to **Grid charge power**.
 4. Leave **Active control** off at first (dry run, see below).
+
+### Home Assistant 2026.11 and newer: Marketplace
+
+Since 2026.11, HACS is built into Home Assistant as the *Marketplace*. The integration isn't in the Marketplace catalog, so add it as a custom repository. This needs a GitHub connection; the Marketplace asks for it if there's none yet.
+
+1. Go to *Settings → Marketplace* and select **Add from link** (top right).
+2. Enter `RustyDust/simple_sb_optimizer` (or the full GitHub URL) and select **Add**. If asked for a type, choose *Integration*.
+3. Open *PV Battery Optimizer* and select **Install**, confirm the version, then **Install** again.
+4. On a first install the setup page usually opens right away. If a restart is needed, *Settings → System → Repairs* offers it.
+
+Updates appear under *Settings → Updates*. Custom repositories are checked about every 48 hours. After an update, restart HA (a repair reminds you).
+
+**Beta versions:** pre-releases are hidden by default. To test one, open *Settings → Devices & services → Marketplace*, go to the device *PV Battery Optimizer*, enable the disabled **Pre-release** entity, then turn the **Pre-release** switch on. Installing from a branch isn't possible in the Marketplace; use a pre-release or the manual installation.
+
+**Coming from HACS:** when upgrading to 2026.11, HA migrates HACS automatically. This integration stays installed and keeps getting updates, nothing needs to be done.
+
+### Home Assistant 2026.10: HACS
+
+1. In HACS, open *⋮ → Custom repositories*, add `https://github.com/RustyDust/simple_sb_optimizer` with type *Integration*.
+2. Search for *PV Battery Optimizer*, download it, and restart HA.
+
+Updates then show up in HACS. To install a beta version, open the repository in HACS, choose *⋮ → Redownload* and select the version.
+
+### Manual installation
+
+Copy `custom_components/pv_battery_optimizer` into the `custom_components` folder of your HA config (e.g. via the Samba or SSH app) and restart HA. This also works for testing a branch. Your configuration, learned data and saved plans are in `.storage` and are not affected by replacing the folder.
 
 ## Configuration
 
@@ -136,7 +160,7 @@ The first line of the output shows the plan sensor's entity ID. If it differs fr
 - **Planned battery level:** green line, right axis.
 - **Price:** grey step line.
 
-It needs the custom card [ApexCharts Card](https://github.com/RomRider/apexcharts-card), available through HACS. Add it via *Edit dashboard → Add card → Manual* and paste the file's content.
+It needs the custom card [ApexCharts Card](https://github.com/RomRider/apexcharts-card), available through the Marketplace (HA 2026.11+) or HACS. Add it via *Edit dashboard → Add card → Manual* and paste the file's content.
 
 ### Plan vs. reality (diagnostics)
 
@@ -240,7 +264,7 @@ On every push to `main` and every pull request, GitHub Actions (`.github/workflo
 
 - **Tests:** the test suite above.
 - **hassfest:** HA's validation of `manifest.json`, translations and config flow.
-- **HACS validation:** checks the repository against HACS requirements. The `brands` check is skipped because no logo has been submitted to `home-assistant/brands`.
+- **HACS validation:** checks the repository against the HACS requirements, which the Marketplace also uses for custom repositories (e.g. `hacs.json`). The `brands` check is skipped because no logo has been submitted to `home-assistant/brands`.
 
 `hassfest` can also be run locally with Docker:
 
