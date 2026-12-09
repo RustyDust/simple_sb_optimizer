@@ -172,6 +172,8 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
         self._stored = await self._store.async_load() or {}
         self._stored.setdefault("plans", {})
         self._stored.setdefault("soc_log", {})
+        # battery mode sent to evcc per 15-min slot ("normal" when evcc decides)
+        self._stored.setdefault("mode_log", {})
         for snap_key, sample_key in DAY_AHEAD.values():
             self._stored.setdefault(snap_key, {})
             self._stored.setdefault(sample_key, [])
@@ -482,6 +484,23 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
             del log[ts]
         self._store.async_delay_save(lambda: self._stored, 300)
 
+    @callback
+    def _log_mode(self, now: datetime) -> None:
+        """Record which battery modes were in effect during each 15-min slot
+        (several if it changed, e.g. "charge,hold")."""
+        slot = now.replace(minute=now.minute - now.minute % 15, second=0, microsecond=0)
+        mode = self.applied_mode.value if self.applied_mode else Mode.NORMAL.value
+        log: dict[str, str] = self._stored["mode_log"]
+        key = slot.isoformat()
+        modes = log.get(key, "").split(",") if key in log else []
+        if mode in modes:
+            return
+        log[key] = ",".join([*modes, mode])
+        cutoff = (now - timedelta(days=SOC_LOG_RETENTION_DAYS)).isoformat()
+        for ts in [ts for ts in log if ts < cutoff]:
+            del log[ts]
+        self._store.async_delay_save(lambda: self._stored, 300)
+
     async def async_evaluate_plans(self) -> dict[str, Any]:
         """Plan vs. reality for all saved evening plans.
 
@@ -491,6 +510,10 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
         now = dt_util.utcnow()
         data = self.config_entry.data
         soc_log = {dt_util.parse_datetime(ts): soc for ts, soc in self._stored["soc_log"].items()}
+        mode_log = {
+            dt_util.parse_datetime(ts): modes.split(",")
+            for ts, modes in self._stored["mode_log"].items()
+        }
 
         plans: list[tuple[str, dict[str, Any]]] = []
         first: datetime | None = None
@@ -544,6 +567,7 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
                     house_only,
                     ev,
                     soc_log,
+                    mode_log,
                     now,
                     params_from_options(options),
                     snapshot["terminal_price"],
@@ -580,6 +604,7 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
             self._ev_charging = self.live.ev_charging
             await self.async_request_refresh()
         await self._async_apply()
+        self._log_mode(dt_util.utcnow())
 
     async def _async_apply(self) -> None:
         mode = self.desired_mode() if self.control_enabled else None

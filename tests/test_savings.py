@@ -6,16 +6,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from custom_components.pv_battery_optimizer.optimizer import (
-    BatteryParams,
-    Mode,
-    Slot,
-    simulate_slot,
-)
+from custom_components.pv_battery_optimizer.optimizer import BatteryParams
 from custom_components.pv_battery_optimizer.savings import realized_savings
 
 T0 = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
 H = timedelta(hours=1)
+Q = timedelta(minutes=15)
 P = BatteryParams(
     capacity_kwh=20.0,
     min_soc_kwh=1.0,
@@ -33,108 +29,121 @@ def rows(prices: list[float], start: datetime = T0, quarter: bool = True) -> lis
     for i, price in enumerate(prices):
         if quarter:
             for q in range(4):
-                ts = start + i * H + timedelta(minutes=15 * q)
-                out.append({"start": ts.isoformat(), "price": price, "export": 0.08})
+                out.append({"start": (start + i * H + q * Q).isoformat(), "price": price, "export": 0.08})
         else:
             out.append({"start": (start + i * H).isoformat(), "price": price})
     return out
-
-
-def normal_soc_log(pv, load, soc0_kwh, ev=None) -> dict:
-    """SoC log (%) as plain self consumption would produce it."""
-    log = {T0: soc0_kwh / P.capacity_kwh * 100}
-    soc = soc0_kwh
-    for i in range(len(pv)):
-        ev_i = (ev or {}).get(T0 + i * H, 0.0)
-        r = simulate_slot(
-            soc,
-            Mode.NORMAL,
-            Slot(T0 + i * H, T0 + (i + 1) * H, 0.3, 0.08, pv[i], load[i] + ev_i, ev_i, ev_i < 0.1),
-            P,
-        )
-        soc = r.soc_end
-        log[T0 + (i + 1) * H] = soc / P.capacity_kwh * 100
-    return log
 
 
 def series(values: list[float]) -> dict:
     return {T0 + i * H: v for i, v in enumerate(values)}
 
 
-def test_dry_run_saves_nothing() -> None:
-    pv = [0, 0, 2.0, 5.0, 3.0, 0, 0, 0]
-    load = [0.5, 0.5, 1.0, 1.0, 1.5, 2.0, 2.0, 1.0]
-    result = realized_savings(
-        rows([0.2, 0.2, 0.3, 0.3, 0.3, 0.4, 0.4, 0.3]),
+def modes(per_hour: list[str]) -> dict:
+    return {T0 + i * H + q * Q: [m] for i, m in enumerate(per_hour) for q in range(4)}
+
+
+def evaluate(prices, pv, load, soc_log, mode_log, ev=None, terminal=0.10, **kw):
+    return realized_savings(
+        kw.get("rows", rows(prices)),
         series(pv),
         series(load),
-        {},
-        normal_soc_log(pv, load, 6.0),
-        T0 + 8 * H,
+        ev or {},
+        soc_log,
+        mode_log,
+        T0 + len(prices) * H,
         P,
-        terminal_price=0.2,
-        default_export_price=0.08,
+        terminal,
+        0.08,
+    )
+
+
+def test_normal_operation_saves_exactly_nothing() -> None:
+    """Without interventions both sides are identical, whatever the real
+    battery did - the model's imperfections cancel out."""
+    result = evaluate(
+        [0.2, 0.2, 0.3, 0.3, 0.3, 0.4, 0.4, 0.3],
+        [0, 0, 2.0, 5.0, 3.0, 0, 0, 0],
+        [0.5, 0.5, 1.0, 1.0, 1.5, 2.0, 2.0, 1.0],
+        {T0: 30.0},
+        modes(["normal"] * 8),
     )
     assert result["hours"] == 8
-    assert result["savings"] == pytest.approx(0.0, abs=1e-6)
-    assert result["soc_end_actual"] == result["soc_end_baseline"]
+    assert result["savings"] == 0.0
+    assert result["mode_log_coverage"] == 1.0
+    assert result["slots"] == {"normal": 32, "hold": 0, "charge": 0}
 
 
-def test_charging_cheap_and_using_it_later_saves_money() -> None:
-    # 4 cheap night hours, then 4 expensive hours with 2 kWh load each
+def test_holding_in_cheap_hours_saves_money() -> None:
+    # battery 6 kWh usable; cheap hours first, then expensive ones
     prices = [0.10] * 4 + [0.40] * 4
-    load = [0.5] * 4 + [2.0] * 4
-    pv = [0.0] * 8
-    # actual: charged 2 kWh per hour (10 % -> 48 %), then covered the evening
-    soc = [10.0]
-    for _ in range(4):
-        soc.append(soc[-1] + 2 * P.charge_efficiency / 20 * 100)
-    for _ in range(4):
-        soc.append(soc[-1] - 2.0 / P.discharge_efficiency / 20 * 100)
-    log = {T0 + i * H: s for i, s in enumerate(soc)}
+    load = [1.0] * 8
+    result = evaluate(prices, [0.0] * 8, load, {T0: 35.0}, modes(["hold"] * 4 + ["normal"] * 4))
+    # 7 kWh stored, 1 kWh minimum: 5.7 kWh deliverable (AC).
+    # baseline: battery covers the 4 cheap hours, 1.7 kWh of the evening,
+    # buys 2.3 kWh at 0.40, ends at the minimum.
+    base = 2.3 * 0.40 + 5.7 * 0.03
+    # optimizer: buys the cheap hours, battery covers the evening (4 kWh),
+    # 1.79 kWh stay in the battery, valued at the terminal price 0.10
+    left = 7.0 - 4.0 / 0.95 - 1.0
+    opt = 4 * 0.10 + 4.0 * 0.03 - left * 0.95 * 0.10
+    assert result["savings"] == pytest.approx(base - opt, abs=0.005)
 
-    result = realized_savings(
-        rows(prices), series(pv), series(load), {}, log, T0 + 8 * H, P, 0.10, 0.08
-    )
-    # baseline: 1 kWh usable at the start, the evening is bought at 0.40
-    assert result["baseline_cost"] > result["actual_cost"]
-    # night: 2 kWh charged + 0.5 kWh load at 0.10, evening from the battery
-    assert result["actual_cost"] == pytest.approx(4 * 2.5 * 0.10 + 8 * 0.03, abs=0.01)
-    assert result["soc_end_actual"] == pytest.approx(5.9, abs=0.1)
-    assert result["savings"] > 1.5
-    assert result["soc_end_baseline"] == pytest.approx(5.0)  # empty
+
+def test_grid_charging_uses_the_measured_amount() -> None:
+    prices = [0.10] * 2 + [0.40] * 4
+    load = [0.5] * 2 + [2.0] * 4
+    soc_log = {T0: 5.0}
+    # charged 1 kWh (5 %) in each of the first 4 slots, then hold (target reached)
+    for q in range(1, 5):
+        soc_log[T0 + q * Q] = 5.0 + 5 * q
+    mode_log = modes(["normal"] * 6)
+    for q in range(4):
+        mode_log[T0 + q * Q] = ["charge", "hold"] if q == 3 else ["charge"]
+    for q in range(4, 8):
+        mode_log[T0 + q * Q] = ["hold"]
+    result = evaluate(prices, [0.0] * 6, load, soc_log, mode_log)
+    assert result["slots"]["charge"] == 4
+    # 4 kWh SoC = 4.21 kWh AC bought at 0.10, delivers 3.8 kWh in the
+    # evening instead of buying at 0.40, wear on 3.8 kWh
+    expected = 4 * 0.95 * 0.40 - 4 / 0.95 * 0.10 - 4 * 0.95 * 0.03
+    assert result["savings"] == pytest.approx(expected, abs=0.005)
+
+
+def test_charging_without_price_spread_costs_money() -> None:
+    soc_log = {T0: 5.0, T0 + Q: 10.0}
+    mode_log = modes(["normal"] * 2)
+    mode_log[T0] = ["charge"]
+    result = evaluate([0.30, 0.30], [0.0, 0.0], [0.5, 0.5], soc_log, mode_log, terminal=0.30)
+    assert result["savings"] < 0  # losses + wear are not covered
+
+
+def test_periods_before_mode_logging_are_not_evaluated() -> None:
+    assert evaluate([0.3] * 4, [0.0] * 4, [1.0] * 4, {T0: 30.0}, {}) is None
 
 
 def test_partial_first_hour_hourly_tariff_and_gap() -> None:
     plan = rows([0.3, 0.3, 0.3, 0.3], quarter=False)
     plan[0]["start"] = (T0 + timedelta(minutes=7)).isoformat()  # plan made at 00:07
-    load = [1.0] * 4
-    log = normal_soc_log([0] * 4, load, 10.0)
-    del log[T0 + 3 * H]  # SoC missing at 03:00: hour 2 can't be evaluated
     result = realized_savings(
-        plan, series([0] * 4), series(load), {}, log, T0 + 4 * H, P, 0.2, 0.08
+        plan,
+        {T0 + i * H: 0.0 for i in (0, 1, 3)},  # 02:00 missing: evaluation stops there
+        series([1.0] * 4),
+        {},
+        {T0 + H: 30.0},
+        modes(["hold"] * 4),
+        T0 + 4 * H,
+        P,
+        0.2,
+        0.08,
     )
     assert result["hours"] == 1  # only 01:00-02:00
-    assert result["savings"] == pytest.approx(0.0, abs=1e-6)
+    assert result["slots"]["hold"] == 4
 
 
 def test_baseline_does_not_discharge_into_the_ev() -> None:
-    ev = {T0: 11.0}
-    load = [0.5]
-    log = normal_soc_log([0.0], load, 10.0, ev)  # battery untouched while EV charges
-    result = realized_savings(
-        rows([0.3]), series([0.0]), series(load), ev, log, T0 + H, P, 0.2, 0.08
+    result = evaluate(
+        [0.3], [0.0], [0.5], {T0: 50.0}, modes(["normal"]), ev={T0: 11.0}
     )
-    assert result["savings"] == pytest.approx(0.0, abs=1e-6)
+    assert result["savings"] == 0.0
     assert result["soc_end_baseline"] == pytest.approx(50.0)
-
-
-def test_nothing_to_evaluate() -> None:
-    assert realized_savings(rows([0.3]), {}, {}, {}, {}, T0 + H, P, 0.2, 0.08) is None
-    # hour not over yet
-    assert (
-        realized_savings(
-            rows([0.3]), series([0.0]), series([1.0]), {}, {T0: 10, T0 + H: 5}, T0, P, 0.2, 0.08
-        )
-        is None
-    )

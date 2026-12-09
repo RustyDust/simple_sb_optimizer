@@ -624,3 +624,17 @@ async def test_hourly_energies_reads_several_sensors_in_one_query(
     assert result["test:house_energy"][t0 + timedelta(hours=3)] == pytest.approx(0.5)
     assert len(result["test:pv_energy"]) >= 3
     assert result["test:missing"] == {}
+
+
+@pytest.mark.parametrize("start_time", [datetime(2026, 11, 20, 12, 5, tzinfo=dt_util.UTC)])
+async def test_mode_log_records_applied_modes(hass: HomeAssistant, setup_entry) -> None:
+    coordinator = setup_entry.runtime_data
+    await coordinator._async_control_tick()  # dry run: evcc decides
+    log = coordinator.stored["mode_log"]
+    assert list(log.values()) == ["normal"]
+
+    await coordinator.async_set_control(True)
+    await coordinator._async_control_tick()
+    planned = hass.states.get("sensor.pv_battery_optimizer_planned_battery_mode").state
+    expected = "normal" if planned == "normal" else f"normal,{planned}"
+    assert list(log.values()) == [expected]

@@ -2,40 +2,56 @@
 
 Pure Python, no Home Assistant imports.
 
-Compares what the grid actually cost with what plain self consumption (evcc's
-normal mode, no optimizer) would have cost under the *same actual* PV
-production and consumption:
+What did the optimizer's decisions actually bring? Both sides are simulated
+with the same battery model on the same *actual* PV production and
+consumption, 15-min slot by slot:
 
-* actual: grid energy per hour from the energy balance
-  ``house + EV - PV + battery flow``, with the battery flow derived from the
-  measured SoC change (charge losses / discharge losses applied).
-* baseline: the same hours simulated in NORMAL mode, starting from the same
-  measured SoC. In hours with EV charging the battery does not discharge
-  (evcc's "prevent discharge during fast charging").
+* with optimizer: the battery modes that were really sent to evcc (from the
+  mode log). In charge slots the battery takes in what it actually did
+  (measured SoC increase), not the nominal charge power.
+* baseline: plain self consumption (evcc's normal mode) all the time. In
+  hours with EV charging the battery does not discharge ("prevent discharge
+  during fast charging").
+
+Because both sides share the model, its imperfections (efficiency, control
+lag, standby losses, sensor mismatches) largely cancel out; what remains is
+the effect of the decisions. Comparing the *real* battery with a simulated
+ideal one instead would mostly measure how far the real battery is from
+ideal.
 
 Different end SoCs are valued at the plan's terminal price, exactly like the
-optimizer does, so energy left in the battery isn't counted as a loss.
-Battery wear is included in both.
-
-Everything is computed per hour with the hour's mean price. Mixed charge and
-discharge within one hour and the 1 % SoC resolution make single hours
-noisy; totals over days are what matter. On dry-run days (no active control)
-the result should be close to zero - a check of the method itself.
+optimizer does. Battery wear is included in both. Hourly PV and consumption
+are spread evenly over the four slots of an hour.
 """
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from datetime import datetime, timedelta
 from typing import Any
 
 from .optimizer import BatteryParams, Mode, Slot, simulate_slot
 
 HOUR = timedelta(hours=1)
+QUARTER = timedelta(minutes=15)
 EV_CHARGING_KWH = 0.1  # EV energy per hour above which evcc blocks discharge
 
 
 def _terminal_value(soc_kwh: float, p: BatteryParams, price: float) -> float:
     return max(0.0, soc_kwh - p.min_soc_kwh) * p.discharge_efficiency * price
+
+
+def _applied_mode(modes: list[str] | None) -> Mode:
+    """Mode to simulate for a slot. A slot that started charging and then
+    switched to hold (target reached) is a charge slot with the measured
+    amount; missing entries mean evcc was in control (normal)."""
+    if not modes:
+        return Mode.NORMAL
+    if Mode.CHARGE.value in modes:
+        return Mode.CHARGE
+    if Mode.HOLD.value in modes:
+        return Mode.HOLD
+    return Mode.NORMAL
 
 
 def realized_savings(
@@ -44,6 +60,7 @@ def realized_savings(
     actual_house: dict[datetime, float],
     actual_ev: dict[datetime, float],
     soc_log: dict[datetime, float],
+    mode_log: dict[datetime, list[str]],
     now: datetime,
     params: BatteryParams,
     terminal_price: float,
@@ -52,95 +69,95 @@ def realized_savings(
     """Realized savings over the plan's complete hours that are over.
 
     ``actual_house`` is the household load without EV, ``soc_log`` maps UTC
-    15-min slot starts to the SoC (%) measured at that moment. Evaluation
-    stops at the first hour without data. None if no hour can be evaluated.
+    15-min slot starts to the SoC (%) measured at that moment, ``mode_log``
+    to the battery modes sent to evcc during the slot. Evaluation stops at
+    the first hour without PV/consumption data. None if nothing can be
+    evaluated, e.g. for periods before modes were logged.
     """
-    # rows per hour and how much of the hour they cover (tariff slots may be
-    # 15 min or 1 h, the first one of a plan starts at an odd time)
-    by_hour: dict[datetime, list[dict[str, Any]]] = {}
-    covered: dict[datetime, float] = {}
+    if not rows:
+        return None
     starts = [datetime.fromisoformat(row["start"]) for row in rows]
-    for i, row in enumerate(rows):
-        start = starts[i]
-        end = starts[i + 1] if i + 1 < len(rows) else start + timedelta(minutes=15)
-        hour = start.replace(minute=0, second=0, microsecond=0)
-        by_hour.setdefault(hour, []).append(row)
-        covered[hour] = covered.get(hour, 0.0) + (end - start).total_seconds()
+    plan_end = starts[-1] + QUARTER
 
+    def row_at(ts: datetime) -> dict[str, Any] | None:
+        i = bisect_right(starts, ts) - 1
+        return rows[i] if i >= 0 and ts < plan_end else None
+
+    first_hour = starts[0].replace(minute=0, second=0, microsecond=0)
+    if first_hour < starts[0]:
+        first_hour += HOUR  # partially covered first hour
     cap = params.capacity_kwh
-    actual_cost = baseline_cost = 0.0
-    hours = 0
-    soc_first: float | None = None
-    soc_actual: float | None = None
-    soc_baseline: float | None = None
-    for hour in sorted(by_hour):
-        hour_rows = by_hour[hour]
-        if hour + HOUR > now:
-            break
-        if covered[hour] < HOUR.total_seconds() - 1:
-            if hours:
-                break
-            continue  # partially covered first hour of the plan
+    p = params
+
+    cost_opt = cost_base = 0.0
+    soc_opt: float | None = None
+    soc_base: float | None = None
+    hours = logged = 0
+    counts = {m.value: 0 for m in Mode}
+    hour = first_hour
+    while hour + HOUR <= min(now, plan_end):
         pv = actual_pv.get(hour)
         house = actual_house.get(hour)
-        soc_start = soc_log.get(hour)
-        soc_end = soc_log.get(hour + HOUR)
-        if pv is None or house is None or soc_start is None or soc_end is None:
+        if pv is None or house is None:
             if hours:
                 break
+            hour += HOUR
             continue
+        if soc_opt is None:
+            soc0 = soc_log.get(hour)
+            if soc0 is None:
+                hour += HOUR
+                continue
+            soc_opt = soc_base = soc0 / 100 * cap
         ev = actual_ev.get(hour, 0.0)
-        import_price = sum(r["price"] for r in hour_rows) / len(hour_rows)
-        export_price = sum(r.get("export", default_export_price) for r in hour_rows) / len(hour_rows)
-        load = house + ev
-
-        if soc_first is None:
-            soc_first = soc_baseline = soc_start / 100 * cap
-
-        # actual: battery flow from the measured SoC change
-        delta = (soc_end - soc_start) / 100 * cap
-        charge = delta / params.charge_efficiency if delta > 0 else 0.0
-        discharge = -delta * params.discharge_efficiency if delta < 0 else 0.0
-        grid = load - pv + charge - discharge
-        actual_cost += (
-            max(grid, 0.0) * import_price
-            - max(-grid, 0.0) * export_price
-            + discharge * params.wear_cost_per_kwh
-        )
-        soc_actual = soc_end / 100 * cap
-
-        # baseline: plain self consumption with the same PV and load
-        result = simulate_slot(
-            soc_baseline,
-            Mode.NORMAL,
-            Slot(
-                start=hour,
-                end=hour + HOUR,
-                import_price=import_price,
-                export_price=export_price,
-                pv_kwh=pv,
-                load_kwh=load,
-                ev_kwh=ev,
+        for q in range(4):
+            start = hour + q * QUARTER
+            row = row_at(start)
+            if row is None:
+                return None
+            modes = mode_log.get(start)
+            if modes:
+                logged += 1
+            mode = _applied_mode(modes)
+            counts[mode.value] += 1
+            slot = Slot(
+                start=start,
+                end=start + QUARTER,
+                import_price=row["price"],
+                export_price=row.get("export", default_export_price),
+                pv_kwh=pv / 4,
+                load_kwh=(house + ev) / 4,
+                ev_kwh=ev / 4,
                 allow_discharge=ev < EV_CHARGING_KWH,
-            ),
-            params,
-        )
-        baseline_cost += result.cost
-        soc_baseline = result.soc_end
+            )
+            charge_cap = None
+            if mode is Mode.CHARGE:
+                before, after = soc_log.get(start), soc_log.get(start + QUARTER)
+                if before is not None and after is not None:
+                    charge_cap = max(0.0, (after - before) / 100 * cap) / p.charge_efficiency
+            r_opt = simulate_slot(soc_opt, mode, slot, p, charge_cap)
+            r_base = simulate_slot(soc_base, Mode.NORMAL, slot, p)
+            cost_opt += r_opt.cost
+            cost_base += r_base.cost
+            soc_opt, soc_base = r_opt.soc_end, r_base.soc_end
         hours += 1
+        hour += HOUR
 
-    if not hours or soc_actual is None or soc_baseline is None:
+    if not hours or not logged or soc_opt is None or soc_base is None:
         return None
-    value_actual = _terminal_value(soc_actual, params, terminal_price)
-    value_baseline = _terminal_value(soc_baseline, params, terminal_price)
+    value_opt = _terminal_value(soc_opt, p, terminal_price)
+    value_base = _terminal_value(soc_base, p, terminal_price)
     return {
         "hours": hours,
-        "actual_cost": round(actual_cost, 3),
-        "baseline_cost": round(baseline_cost, 3),
-        "battery_value_actual": round(value_actual, 3),
-        "battery_value_baseline": round(value_baseline, 3),
-        "soc_end_actual": round(soc_actual / cap * 100, 1),
-        "soc_end_baseline": round(soc_baseline / cap * 100, 1),
-        # > 0: the optimizer saved money compared with plain self consumption
-        "savings": round((baseline_cost - value_baseline) - (actual_cost - value_actual), 3),
+        # share of slots with a logged mode; the rest counts as normal
+        "mode_log_coverage": round(logged / (hours * 4), 2),
+        "slots": counts,
+        "cost_with_optimizer": round(cost_opt, 3),
+        "cost_baseline": round(cost_base, 3),
+        "battery_value_with_optimizer": round(value_opt, 3),
+        "battery_value_baseline": round(value_base, 3),
+        "soc_end_with_optimizer": round(soc_opt / cap * 100, 1),
+        "soc_end_baseline": round(soc_base / cap * 100, 1),
+        # > 0: the optimizer's decisions saved money
+        "savings": round((cost_base - value_base) - (cost_opt - value_opt), 3),
     }
