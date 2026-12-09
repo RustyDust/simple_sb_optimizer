@@ -96,5 +96,7 @@ async def async_get_config_entry_diagnostics(
         "savings_total": _savings_total(plan_vs_reality),
         # only with grid import/export sensors configured
         "battery_calibration": await coordinator.async_battery_calibration(),
+        # energy sensors that went backwards; those hours are ignored
+        "sensor_check": await coordinator.async_sensor_check(),
         "plan_vs_reality": plan_vs_reality,
     }

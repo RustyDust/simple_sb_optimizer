@@ -645,6 +645,34 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
         }
         return result
 
+    async def async_sensor_check(self) -> dict[str, Any]:
+        """Hours in which a configured energy sensor went backwards (left out
+        everywhere), over the last SOC_LOG_RETENTION_DAYS."""
+        data = self.config_entry.data
+        ids = [
+            data[key]
+            for key in (
+                CONF_PV_ENERGY_ENTITY,
+                CONF_HOUSE_ENERGY_ENTITY,
+                CONF_EV_ENERGY_ENTITY,
+                CONF_GRID_IMPORT_ENTITY,
+                CONF_GRID_EXPORT_ENTITY,
+            )
+            if data.get(key)
+        ]
+        now = dt_util.utcnow()
+        negatives: dict[str, list[tuple[datetime, float]]] = {}
+        await async_hourly_energies(
+            self.hass, ids, now - timedelta(days=SOC_LOG_RETENTION_DAYS), now, negatives
+        )
+        return {
+            "days": SOC_LOG_RETENTION_DAYS,
+            "negative_hours": {
+                entity: [[ts.isoformat(), round(value, 3)] for ts, value in hours]
+                for entity, hours in negatives.items()
+            },
+        }
+
     @property
     def stored(self) -> dict[str, Any]:
         return self._stored

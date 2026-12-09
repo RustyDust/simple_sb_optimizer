@@ -202,7 +202,7 @@ async def setup_entry(
             hour += timedelta(hours=1)
         return out
 
-    async def fake_energies(hass, statistic_ids, start, end):
+    async def fake_energies(hass, statistic_ids, start, end, negatives=None):
         energy_queries.append(list(statistic_ids))
         return {sid: await fake_history(hass, sid, start, end) for sid in statistic_ids}
 
@@ -636,6 +636,45 @@ async def test_hourly_energies_reads_several_sensors_in_one_query(
     assert result["test:missing"] == {}
 
 
+async def test_negative_hourly_energy_is_ignored_and_reported(hass: HomeAssistant) -> None:
+    """A counter that drops back (e.g. a wallbox losing a session again)."""
+    from homeassistant.components.recorder.models import StatisticData, StatisticMetaData
+    from homeassistant.components.recorder.statistics import async_add_external_statistics
+    from pytest_homeassistant_custom_component.components.recorder.common import (
+        async_wait_recording_done,
+    )
+
+    from custom_components.pv_battery_optimizer.sources import async_hourly_energies
+
+    t0 = datetime(2026, 12, 1, 10, 0, tzinfo=dt_util.UTC)
+    sums = [100.0, 109.0, 118.0, 70.0, 70.0]  # +9, +9, -48, 0
+    async_add_external_statistics(
+        hass,
+        StatisticMetaData(
+            has_mean=False,
+            has_sum=True,
+            name=None,
+            source="test",
+            statistic_id="test:charger",
+            unit_of_measurement="kWh",
+            unit_class="energy",
+            mean_type=0,
+        ),
+        [StatisticData(start=t0 + timedelta(hours=i), state=v, sum=v) for i, v in enumerate(sums)],
+    )
+    await async_wait_recording_done(hass)
+
+    negatives: dict = {}
+    result = await async_hourly_energies(
+        hass, ["test:charger"], t0, t0 + timedelta(hours=5), negatives
+    )
+    series = result["test:charger"]
+    assert series[t0 + timedelta(hours=1)] == pytest.approx(9.0)
+    assert t0 + timedelta(hours=3) not in series  # the drop is left out
+    assert series[t0 + timedelta(hours=4)] == 0.0
+    assert negatives == {"test:charger": [(t0 + timedelta(hours=3), pytest.approx(-48.0))]}
+
+
 @pytest.mark.parametrize("start_time", [datetime(2026, 11, 20, 12, 5, tzinfo=dt_util.UTC)])
 async def test_mode_log_records_applied_modes(hass: HomeAssistant, setup_entry) -> None:
     coordinator = setup_entry.runtime_data
@@ -669,6 +708,7 @@ async def test_grid_meter_calibration_in_diagnostics(
         freezer.move_to(datetime(2026, 11, 20, 12, 5, tzinfo=dt_util.UTC) + timedelta(minutes=minutes))
         await coordinator._async_control_tick()
     diag = await async_get_config_entry_diagnostics(hass, setup_entry)
+    assert diag["sensor_check"]["negative_hours"] == {}
     calibration = diag["battery_calibration"]
     assert calibration["configured"]["capacity_kwh"] == 20.0
     # fake data: 1 kWh everywhere, SoC constant -> balance 1 - 1 + 1 - 1 = 0

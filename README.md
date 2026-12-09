@@ -214,6 +214,7 @@ To compare, go to *Settings → Devices & services → PV Battery Optimizer → 
   - `balance_offset_kwh_per_hour`: mean balance in hours without a change in battery level. It should be close to 0; a clear offset means PV, house consumption and meter don't add up (e.g. a consumer missing from the house sensor).
   - `meter_whole_kwh_only`: `true` if the meter only reports whole kWh. Many meters do that until the PIN from the metering operator is entered; the hourly figures are then useless.
   - To adopt the result, set *Charge efficiency* and *Discharge efficiency* in the options. Let a few weeks of data accumulate first.
+- `sensor_check`: hours in the last 31 days in which a configured energy sensor went backwards (negative energy), with the value. Such hours are ignored everywhere (forecasts, evaluation, calibration). A typical cause is a wallbox counter that first counts a running session and later drops it again.
 - `savings_total`: planned and realized savings summed over the saved evening plans that have a realized result (up to 30 days).
 - `current_plan`: the current plan, slot by slot.
 - `pv_correction`: the learned PV correction factors and how many samples they're based on.
