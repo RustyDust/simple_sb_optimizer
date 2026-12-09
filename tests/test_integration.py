@@ -678,3 +678,52 @@ async def test_grid_meter_calibration_in_diagnostics(
 
 async def test_no_calibration_without_grid_meter(hass: HomeAssistant, setup_entry) -> None:
     assert await setup_entry.runtime_data.async_battery_calibration() is None
+
+
+async def test_reconfigure_loaded_entry_reloads_once_without_warning(
+    hass: HomeAssistant, setup_entry
+) -> None:
+    """Regression (HA 2026.12): an update listener plus the reload of the
+    reconfigure flow reloaded the entry twice and left entities unavailable."""
+    MockConfigEntry(domain="forecast_solar", entry_id="fs", title="Roof").add_to_hass(hass)
+    reloads = []
+    original = hass.config_entries.async_reload
+
+    async def counting_reload(entry_id):
+        reloads.append(entry_id)
+        return await original(entry_id)
+
+    with (
+        patch.object(hass.config_entries, "async_reload", side_effect=counting_reload),
+        patch("homeassistant.config_entries.report_usage") as report_usage,
+    ):
+        result = await setup_entry.start_reconfigure_flow(hass)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_EVCC_URL: URL,
+                CONF_PV_FORECAST_ENTRY: "fs",
+                CONF_PV_ENERGY_ENTITY: "sensor.pv_energy",
+                CONF_HOUSE_ENERGY_ENTITY: "sensor.house_energy",
+                CONF_EV_ENERGY_ENTITY: "sensor.ev_energy",
+                **GRID_METER,
+            },
+        )
+        await hass.async_block_till_done()
+    assert result["reason"] == "reconfigure_successful"
+    assert setup_entry.data["grid_import_entity"] == "sensor.grid_import"
+    assert reloads == [setup_entry.entry_id]
+    assert not report_usage.called
+    mode = hass.states.get("sensor.pv_battery_optimizer_planned_battery_mode")
+    assert mode.state in ("normal", "hold", "charge")
+
+
+async def test_options_change_reloads_loaded_entry(hass: HomeAssistant, setup_entry) -> None:
+    result = await hass.config_entries.options.async_init(setup_entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {**DEFAULT_OPTIONS, "grid_charge_kw": 4.6}
+    )
+    await hass.async_block_till_done()
+    assert setup_entry.runtime_data.params.grid_charge_kw == 4.6  # new coordinator
+    mode = hass.states.get("sensor.pv_battery_optimizer_planned_battery_mode")
+    assert mode.state in ("normal", "hold", "charge")

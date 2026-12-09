@@ -21,7 +21,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: OptimizerConfigEntry) ->
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     coordinator.async_start_control_loop()
-    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+    # No update listener: the options flow (OptionsFlowWithReload) and the
+    # reconfigure flow reload the entry themselves. Having both caused two
+    # concurrent reloads, which HA 2026.12 reports and which could leave the
+    # entities unavailable.
     return True
 
 
@@ -31,6 +34,3 @@ async def async_unload_entry(hass: HomeAssistant, entry: OptimizerConfigEntry) -
         await entry.runtime_data.async_shutdown_control()
     return unloaded
 
-
-async def _async_update_listener(hass: HomeAssistant, entry: OptimizerConfigEntry) -> None:
-    await hass.config_entries.async_reload(entry.entry_id)

@@ -6,7 +6,13 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+    OptionsFlowWithReload,
+)
 from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
@@ -243,7 +249,9 @@ class PvBatteryOptimizerConfigFlow(ConfigFlow, domain=DOMAIN):
         return PvBatteryOptimizerOptionsFlow()
 
 
-class PvBatteryOptimizerOptionsFlow(OptionsFlow):
+class PvBatteryOptimizerOptionsFlow(OptionsFlowWithReload):
+    """Options; HA reloads the entry when they changed."""
+
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
             return self.async_create_entry(data=user_input)
