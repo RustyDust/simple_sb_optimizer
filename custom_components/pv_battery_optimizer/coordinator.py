@@ -65,7 +65,7 @@ from .forecast import (
 )
 from .optimizer import BatteryParams, Mode, Plan, Slot, control_mode, optimize, plan_rows
 from .open_meteo import OpenMeteoError
-from .sources import async_hourly_energy, async_pv_forecast
+from .sources import async_hourly_energies, async_hourly_energy, async_pv_forecast
 from .weather_pv import WeatherPvForecast
 
 MAX_HORIZON = timedelta(hours=48)
@@ -357,12 +357,12 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
             return
         data = self.config_entry.data
         start = now - timedelta(days=int(self.options[CONF_LOAD_HISTORY_DAYS]))
-        house = await async_hourly_energy(
-            self.hass, data[CONF_HOUSE_ENERGY_ENTITY], start, now
-        )
-        ev: dict[datetime, float] = {}
+        ids = [data[CONF_HOUSE_ENERGY_ENTITY]]
         if ev_entity := data.get(CONF_EV_ENERGY_ENTITY):
-            ev = await async_hourly_energy(self.hass, ev_entity, start, now)
+            ids.append(ev_entity)
+        series = await async_hourly_energies(self.hass, ids, start, now)
+        house = series[data[CONF_HOUSE_ENERGY_ENTITY]]
+        ev = series[ev_entity] if ev_entity else {}
         self._load_history = {
             ts: max(0.0, kwh - ev.get(ts, 0.0)) for ts, kwh in house.items()
         }
@@ -478,11 +478,18 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
         self._store.async_delay_save(lambda: self._stored, 300)
 
     async def async_evaluate_plans(self) -> dict[str, Any]:
-        """Plan vs. reality for all saved evening plans."""
+        """Plan vs. reality for all saved evening plans.
+
+        The actual energies of all plans are read with a single statistics
+        query - one query per plan and sensor made the diagnostics download
+        slow enough to time out on a cold database."""
         now = dt_util.utcnow()
         data = self.config_entry.data
         soc_log = {dt_util.parse_datetime(ts): soc for ts, soc in self._stored["soc_log"].items()}
-        result: dict[str, Any] = {}
+
+        plans: list[tuple[str, dict[str, Any]]] = []
+        first: datetime | None = None
+        last: datetime | None = None
         for day, snapshot in sorted(self._stored["plans"].items()):
             rows = snapshot["rows"]
             if not rows:
@@ -491,12 +498,24 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
             end = min(now, dt_util.parse_datetime(rows[-1]["start"]) + timedelta(hours=1))
             if end <= start:
                 continue
-            pv = await async_hourly_energy(self.hass, data[CONF_PV_ENERGY_ENTITY], start, end)
-            house = await async_hourly_energy(self.hass, data[CONF_HOUSE_ENERGY_ENTITY], start, end)
-            ev: dict[datetime, float] = {}
-            if ev_entity := data.get(CONF_EV_ENERGY_ENTITY):
-                ev = await async_hourly_energy(self.hass, ev_entity, start, end)
-            house_only = {ts: max(0.0, kwh - ev.get(ts, 0.0)) for ts, kwh in house.items()}
+            plans.append((day, snapshot))
+            first = start if first is None else min(first, start)
+            last = end if last is None else max(last, end)
+        if not plans:
+            return {}
+
+        ids = [data[CONF_PV_ENERGY_ENTITY], data[CONF_HOUSE_ENERGY_ENTITY]]
+        if ev_entity := data.get(CONF_EV_ENERGY_ENTITY):
+            ids.append(ev_entity)
+        series = await async_hourly_energies(self.hass, ids, first, last)
+        pv = series[data[CONF_PV_ENERGY_ENTITY]]
+        house = series[data[CONF_HOUSE_ENERGY_ENTITY]]
+        ev = series[ev_entity] if ev_entity else {}
+        house_only = {ts: max(0.0, kwh - ev.get(ts, 0.0)) for ts, kwh in house.items()}
+
+        result: dict[str, Any] = {}
+        for day, snapshot in plans:
+            rows = snapshot["rows"]
             options = snapshot.get("options", {})
             result[day] = {
                 "created": snapshot["created"],

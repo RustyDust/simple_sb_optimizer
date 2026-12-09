@@ -136,8 +136,15 @@ def options() -> dict:
 
 
 @pytest.fixture
+def energy_queries() -> list:
+    """Statistic IDs of every batched statistics query, in call order."""
+    return []
+
+
+@pytest.fixture
 async def setup_entry(
     hass: HomeAssistant,
+    energy_queries,
     aioclient_mock,
     freezer,
     hass_storage,
@@ -185,8 +192,13 @@ async def setup_entry(
             hour += timedelta(hours=1)
         return out
 
+    async def fake_energies(hass, statistic_ids, start, end):
+        energy_queries.append(list(statistic_ids))
+        return {sid: await fake_history(hass, sid, start, end) for sid in statistic_ids}
+
     with (
         patch(f"{PKG}.coordinator.async_pv_forecast", return_value={}),
+        patch(f"{PKG}.coordinator.async_hourly_energies", side_effect=fake_energies),
         patch(f"{PKG}.coordinator.async_hourly_energy", side_effect=fake_history),
         patch(f"{PKG}.weather_pv.async_hourly_energy", side_effect=fake_history),
     ):
@@ -554,11 +566,59 @@ PLAN_ROW = {
     ],
 )
 async def test_plan_vs_reality_shows_pv_source_and_changed_options(
-    hass: HomeAssistant, setup_entry
+    hass: HomeAssistant, setup_entry, energy_queries
 ) -> None:
+    energy_queries.clear()
     result = await setup_entry.runtime_data.async_evaluate_plans()
+    # all plans and sensors in one statistics query
+    assert energy_queries == [["sensor.pv_energy", "sensor.house_energy", "sensor.ev_energy"]]
+    # the actual energies still reach each plan
+    assert result["2026-11-19"]["hours"][0]["pv_actual"] == 1.0
+    assert result["2026-11-20"]["hours"][0]["pv_actual"] == 1.0
     old, new = result["2026-11-19"], result["2026-11-20"]
     assert old["pv_source"] == "average"
     assert old["options_changed"] == {"pv_source": "average", "min_soc": 3.0}
     assert new["pv_source"] == "forecast (fallback)"
     assert new["options_changed"] == {}
+
+
+async def test_hourly_energies_reads_several_sensors_in_one_query(
+    hass: HomeAssistant,
+) -> None:
+    """Against the real recorder: hourly changes of two energy sensors."""
+    from homeassistant.components.recorder.models import StatisticData, StatisticMetaData
+    from homeassistant.components.recorder.statistics import async_add_external_statistics
+    from pytest_homeassistant_custom_component.components.recorder.common import (
+        async_wait_recording_done,
+    )
+
+    from custom_components.pv_battery_optimizer.sources import async_hourly_energies
+
+    t0 = datetime(2026, 12, 1, 10, 0, tzinfo=dt_util.UTC)
+    for sid, step in (("test:pv_energy", 2.0), ("test:house_energy", 0.5)):
+        async_add_external_statistics(
+            hass,
+            StatisticMetaData(
+                has_mean=False,
+                has_sum=True,
+                name=None,
+                source="test",
+                statistic_id=sid,
+                unit_of_measurement="kWh",
+                unit_class="energy",
+                mean_type=0,
+            ),
+            [
+                StatisticData(start=t0 + timedelta(hours=i), state=step * (i + 1), sum=step * (i + 1))
+                for i in range(4)
+            ],
+        )
+    await async_wait_recording_done(hass)
+
+    result = await async_hourly_energies(
+        hass, ["test:pv_energy", "test:house_energy", "test:missing"], t0, t0 + timedelta(hours=4)
+    )
+    assert result["test:pv_energy"][t0 + timedelta(hours=1)] == pytest.approx(2.0)
+    assert result["test:house_energy"][t0 + timedelta(hours=3)] == pytest.approx(0.5)
+    assert len(result["test:pv_energy"]) >= 3
+    assert result["test:missing"] == {}
