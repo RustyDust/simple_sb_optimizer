@@ -27,6 +27,7 @@ from .const import (
     CONF_GRID_IMPORT_ENTITY,
     CONF_GRID_CHARGE_KW,
     CONF_HOUSE_ENERGY_ENTITY,
+    CONF_HOUSE_INCLUDES_EV,
     CONF_LOAD_HISTORY_DAYS,
     CONF_MAX_CHARGE_KW,
     CONF_MAX_DISCHARGE_KW,
@@ -373,9 +374,7 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
         series = await async_hourly_energies(self.hass, ids, start, now)
         house = series[data[CONF_HOUSE_ENERGY_ENTITY]]
         ev = series[ev_entity] if ev_entity else {}
-        self._load_history = {
-            ts: max(0.0, kwh - ev.get(ts, 0.0)) for ts, kwh in house.items()
-        }
+        self._load_history = self._house_without_ev(house, ev)
         self._history_fetched = now
 
     async def _async_update_pv_learning(
@@ -545,7 +544,7 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
         ev = series[ev_entity] if ev_entity else {}
         grid_import = series[grid_ids[0]] if grid_ids else {}
         grid_export = series[grid_ids[1]] if grid_ids else {}
-        house_only = {ts: max(0.0, kwh - ev.get(ts, 0.0)) for ts, kwh in house.items()}
+        house_only = self._house_without_ev(house, ev)
 
         result: dict[str, Any] = {}
         for day, snapshot in plans:
@@ -591,6 +590,18 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
                 )
         return result
 
+    @property
+    def _house_includes_ev(self) -> bool:
+        return bool(self.config_entry.data.get(CONF_HOUSE_INCLUDES_EV, True))
+
+    def _house_without_ev(
+        self, house: dict[datetime, float], ev: dict[datetime, float]
+    ) -> dict[datetime, float]:
+        """Household load without EV charging."""
+        if not self._house_includes_ev:
+            return dict(house)
+        return {ts: max(0.0, kwh - ev.get(ts, 0.0)) for ts, kwh in house.items()}
+
     def _grid_meter_ids(self) -> tuple[str, str] | None:
         data = self.config_entry.data
         imp, exp = data.get(CONF_GRID_IMPORT_ENTITY), data.get(CONF_GRID_EXPORT_ENTITY)
@@ -612,15 +623,21 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
         if ev_entity := data.get(CONF_EV_ENERGY_ENTITY):
             ids.append(ev_entity)
         series = await async_hourly_energies(self.hass, ids, start, now)
+        house = series[data[CONF_HOUSE_ENERGY_ENTITY]]
+        ev = series[ev_entity] if ev_entity else {}
+        if not self._house_includes_ev:
+            # the balance needs all consumption behind the grid meter
+            house = {ts: kwh + ev.get(ts, 0.0) for ts, kwh in house.items()}
         result = battery_calibration(
             series[grid_ids[0]],
             series[grid_ids[1]],
             series[data[CONF_PV_ENERGY_ENTITY]],
-            series[data[CONF_HOUSE_ENERGY_ENTITY]],
-            series[ev_entity] if ev_entity else {},
+            house,
+            ev,
             soc_log,
             self.params.capacity_kwh,
         )
+        result["ev_sensor"] = bool(ev_entity)
         result["configured"] = {
             "charge_efficiency": self.params.charge_efficiency,
             "discharge_efficiency": self.params.discharge_efficiency,

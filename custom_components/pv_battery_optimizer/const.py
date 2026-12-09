@@ -17,6 +17,8 @@ CONF_HOUSE_ENERGY_ENTITY = "house_energy_entity"
 CONF_EV_ENERGY_ENTITY = "ev_energy_entity"
 CONF_GRID_IMPORT_ENTITY = "grid_import_entity"
 CONF_GRID_EXPORT_ENTITY = "grid_export_entity"
+# whether the house consumption sensor already contains the EV charging
+CONF_HOUSE_INCLUDES_EV = "house_includes_ev"
 
 # entry.options
 CONF_CAPACITY = "capacity_kwh"

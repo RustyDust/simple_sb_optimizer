@@ -75,7 +75,8 @@ All energy sensors must be cumulative kWh sensors with long-term statistics (`st
 - **PV forecast**: a Forecast.Solar, Solcast or Open-Meteo Solar Forecast entry.
 - **PV production energy sensor**: actual PV production. Compared with the day-ahead forecast to learn the forecast's systematic error.
 - **House consumption energy sensor**: total household consumption. The load forecast is built from its history.
-- **EV charging energy sensor** (optional): total energy the wallbox has charged into the car. This can come from the wallbox's own integration, from evcc in HA (total charged energy per charging point), or be the sensor you added to the Energy dashboard as an individual device.
+- **EV charging energy sensor** (optional): total energy the wallbox has charged into the car. This can come from the wallbox's own integration, from evcc in HA (total charged energy per charging point), or be the sensor you added to the Energy dashboard as an individual device. Sensors that reset daily, monthly or yearly work too (HA's statistics handle the resets); prefer the one that resets least often.
+- **House consumption includes EV charging** (default on): whether the house consumption sensor already contains the wallbox. See below.
 
 - **Grid import / export energy sensors** (optional, both together): the meter readings of your grid connection, e.g. from a Tibber Pulse via [Tibber Pulse Local](https://github.com/marq24/ha-tibber-pulse-local) (*Import total (kWh)* and *Export total (kWh)*). They don't affect the plan; they enable two diagnostics: the battery's real efficiency (*Battery calibration*) and the actual grid cost per day. They can be added later via *Reconfigure*.
 
@@ -85,7 +86,10 @@ The load forecast is built from your house consumption history. A typical house 
 
 Subtracting the wallbox energy leaves the pure household load. EV charging is then added separately from what evcc actually reports: a session that is running right now (assumed to continue for the next 30 min, and re-planned when charging starts or stops), or an evcc charging plan.
 
-**When to leave it empty:** if your house consumption sensor already excludes the EV. That is the case if it's based on evcc's home power, which leaves the charging points out. If you're unsure, check whether the house consumption history shows the typical charging spikes. If it does, configure the EV sensor.
+**If your house consumption sensor excludes the EV**, turn *House consumption includes EV charging* off. That is the case e.g. with evcc's home power, which leaves the charging points out, or with a battery's own consumption meter that doesn't see the wallbox. If you're unsure, check whether the house consumption history shows the typical charging spikes; if it doesn't, it excludes the EV.
+
+- **Switch off, EV sensor set:** the house consumption is used as is for the load forecast. The EV sensor only serves the plan-vs-reality evaluation and the battery calibration. With a grid meter configured, this is needed whenever an EV is charged: the meter sees the charging, the house sensor doesn't, and without the EV sensor the calibration would count the charging as energy going into the battery.
+- **Switch off, no EV sensor:** fine without a grid meter.
 
 The EV sensor's history should cover at least the load history window (option *Days of history for load forecast*, default 42 days).
 

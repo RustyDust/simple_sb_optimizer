@@ -101,3 +101,23 @@ def test_grid_cost() -> None:
         "cost": round(2 * 0.10 + 1 * 0.40 - 0.5 * 0.08, 2),
     }
     assert grid_cost(rows, {}, {}, T0 + 3 * H, 0.08) is None
+
+
+def test_ev_outside_the_house_sensor() -> None:
+    """EV sessions that only the grid meter sees (house sensor without the
+    wallbox): with the EV sensor added to the balance and EV hours skipped
+    the result is unaffected; without it the balance is badly off."""
+    imp, exp, pv, house, soc_log = simulate(30, 0.92, 0.90, 0.03)
+    ev = {}
+    for day in range(0, 30, 3):  # 11 kWh for 4 evening hours every third day
+        for hod in (18, 19, 20, 21):
+            hour = T0 + (day * 24 + hod) * H
+            ev[hour] = 11.0
+            imp[hour] += 11.0
+    with_ev = {h: v + ev.get(h, 0.0) for h, v in house.items()}
+    good = battery_calibration(imp, exp, pv, with_ev, ev, soc_log, CAP)
+    assert good["round_trip"] == pytest.approx(0.92 * 0.90, abs=0.02)
+    assert abs(good["balance_offset_kwh_per_hour"]) < 0.1
+
+    blind = battery_calibration(imp, exp, pv, house, {}, soc_log, CAP)
+    assert blind["balance_offset_kwh_per_hour"] > 0.3

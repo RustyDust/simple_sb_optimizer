@@ -727,3 +727,17 @@ async def test_options_change_reloads_loaded_entry(hass: HomeAssistant, setup_en
     assert setup_entry.runtime_data.params.grid_charge_kw == 4.6  # new coordinator
     mode = hass.states.get("sensor.pv_battery_optimizer_planned_battery_mode")
     assert mode.state in ("normal", "hold", "charge")
+
+
+T = datetime(2026, 12, 1, 18, 0, tzinfo=dt_util.UTC)
+
+
+@pytest.mark.parametrize(
+    ("extra_data", "expected"),
+    [({}, {T: 1.0}), ({"house_includes_ev": False}, {T: 3.0})],
+)
+async def test_house_includes_ev_setting(
+    hass: HomeAssistant, setup_entry, expected
+) -> None:
+    house, ev = {T: 3.0}, {T: 2.0}
+    assert setup_entry.runtime_data._house_without_ev(house, ev) == expected
