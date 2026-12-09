@@ -33,6 +33,8 @@ from .const import (
     CONF_EV_POLICY,
     CONF_EVCC_URL,
     CONF_FEEDIN_PRICE,
+    CONF_GRID_EXPORT_ENTITY,
+    CONF_GRID_IMPORT_ENTITY,
     CONF_GRID_CHARGE_KW,
     CONF_HOUSE_ENERGY_ENTITY,
     CONF_LOAD_HISTORY_DAYS,
@@ -117,6 +119,8 @@ def _sources_fields(forecast_entries: list[ConfigEntry]) -> dict[Any, Any]:
         vol.Required(CONF_PV_ENERGY_ENTITY): ENERGY_SENSOR,
         vol.Required(CONF_HOUSE_ENERGY_ENTITY): ENERGY_SENSOR,
         vol.Optional(CONF_EV_ENERGY_ENTITY): ENERGY_SENSOR,
+        vol.Optional(CONF_GRID_IMPORT_ENTITY): ENERGY_SENSOR,
+        vol.Optional(CONF_GRID_EXPORT_ENTITY): ENERGY_SENSOR,
     }
 
 

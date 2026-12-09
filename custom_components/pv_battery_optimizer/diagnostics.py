@@ -94,5 +94,7 @@ async def async_get_config_entry_diagnostics(
         },
         "current_plan": current,
         "savings_total": _savings_total(plan_vs_reality),
+        # only with grid import/export sensors configured
+        "battery_calibration": await coordinator.async_battery_calibration(),
         "plan_vs_reality": plan_vs_reality,
     }

@@ -77,6 +77,8 @@ All energy sensors must be cumulative kWh sensors with long-term statistics (`st
 - **House consumption energy sensor**: total household consumption. The load forecast is built from its history.
 - **EV charging energy sensor** (optional): total energy the wallbox has charged into the car. This can come from the wallbox's own integration, from evcc in HA (total charged energy per charging point), or be the sensor you added to the Energy dashboard as an individual device.
 
+- **Grid import / export energy sensors** (optional, both together): the meter readings of your grid connection, e.g. from a Tibber Pulse via [Tibber Pulse Local](https://github.com/marq24/ha-tibber-pulse-local) (*Import total (kWh)* and *Export total (kWh)*). They don't affect the plan; they enable two diagnostics: the battery's real efficiency (*Battery calibration*) and the actual grid cost per day. They can be added later via *Reconfigure*.
+
 #### Why the EV charging sensor is needed
 
 The load forecast is built from your house consumption history. A typical house consumption sensor includes EV charging. Without subtracting it, the forecast would treat past 11 kW charging sessions as normal household load. It would then expect a large load on the evenings you usually charge, and keep battery energy back for a car that might not be plugged in.
@@ -200,7 +202,14 @@ To compare, go to *Settings → Devices & services → PV Battery Optimizer → 
     - `slots`, `mode_log_coverage`: how many 15-min slots were normal / hold / charge, and the share with a logged mode (missing slots count as normal).
     - Because both sides share the model, its imperfections (efficiency, control lag, sensor differences) largely cancel out. Days without any hold or charge give exactly 0.
     - Needs the mode log, which exists from 0.2.0 beta 7 on; earlier plans show `null`.
+  - `grid_actual` (only with grid meter sensors): measured grid import and export and their cost at the plan's prices, over the plan's complete hours that are over.
   - Hours the plan covers only partly (e.g. the first hour of a plan made at 21:07) are listed with `partial: true` and left out of the summary.
+- `battery_calibration` (only with grid meter sensors): measured over the period of the battery level log (up to 31 days). For every hour, *import − export + PV − house consumption* is the energy that really went into or out of the battery; compared with the change in battery level this gives:
+  - `charge.efficiency`, `discharge.efficiency`, `round_trip`: the real efficiencies (hours with EV charging are left out). Compare them with `configured`. The round trip is the most reliable figure: if the configured capacity is off, charge and discharge efficiency are off by the same factor in opposite directions, but their product isn't. Needs at least 10 charge and 10 discharge hours.
+  - `standby_kwh_per_hour`: the battery's own consumption while idle (already taken out of the efficiencies).
+  - `balance_offset_kwh_per_hour`: mean balance in hours without a change in battery level. It should be close to 0; a clear offset means PV, house consumption and meter don't add up (e.g. a consumer missing from the house sensor).
+  - `meter_whole_kwh_only`: `true` if the meter only reports whole kWh. Many meters do that until the PIN from the metering operator is entered; the hourly figures are then useless.
+  - To adopt the result, set *Charge efficiency* and *Discharge efficiency* in the options. Let a few weeks of data accumulate first.
 - `savings_total`: planned and realized savings summed over the saved evening plans that have a realized result (up to 30 days).
 - `current_plan`: the current plan, slot by slot.
 - `pv_correction`: the learned PV correction factors and how many samples they're based on.

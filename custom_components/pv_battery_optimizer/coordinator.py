@@ -23,6 +23,8 @@ from .const import (
     CONF_EV_POLICY,
     CONF_EVCC_URL,
     CONF_FEEDIN_PRICE,
+    CONF_GRID_EXPORT_ENTITY,
+    CONF_GRID_IMPORT_ENTITY,
     CONF_GRID_CHARGE_KW,
     CONF_HOUSE_ENERGY_ENTITY,
     CONF_LOAD_HISTORY_DAYS,
@@ -53,6 +55,7 @@ from .const import (
     PV_SNAPSHOT_HOUR,
     SOC_LOG_RETENTION_DAYS,
 )
+from .calibration import battery_calibration, grid_cost
 from .evaluation import evaluate_plan
 from .evcc_api import EvccClient, EvccError, LiveState, Rate, parse_state
 from .forecast import (
@@ -535,10 +538,13 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
         ids = [data[CONF_PV_ENERGY_ENTITY], data[CONF_HOUSE_ENERGY_ENTITY]]
         if ev_entity := data.get(CONF_EV_ENERGY_ENTITY):
             ids.append(ev_entity)
-        series = await async_hourly_energies(self.hass, ids, first, last)
+        grid_ids = self._grid_meter_ids()
+        series = await async_hourly_energies(self.hass, ids + list(grid_ids or ()), first, last)
         pv = series[data[CONF_PV_ENERGY_ENTITY]]
         house = series[data[CONF_HOUSE_ENERGY_ENTITY]]
         ev = series[ev_entity] if ev_entity else {}
+        grid_import = series[grid_ids[0]] if grid_ids else {}
+        grid_export = series[grid_ids[1]] if grid_ids else {}
         house_only = {ts: max(0.0, kwh - ev.get(ts, 0.0)) for ts, kwh in house.items()}
 
         result: dict[str, Any] = {}
@@ -574,6 +580,52 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
                     float(options.get(CONF_FEEDIN_PRICE, DEFAULT_OPTIONS[CONF_FEEDIN_PRICE])),
                 ),
             }
+            if grid_ids:
+                # measured: what the grid really cost in this period
+                result[day]["grid_actual"] = grid_cost(
+                    rows,
+                    grid_import,
+                    grid_export,
+                    now,
+                    float(options.get(CONF_FEEDIN_PRICE, DEFAULT_OPTIONS[CONF_FEEDIN_PRICE])),
+                )
+        return result
+
+    def _grid_meter_ids(self) -> tuple[str, str] | None:
+        data = self.config_entry.data
+        imp, exp = data.get(CONF_GRID_IMPORT_ENTITY), data.get(CONF_GRID_EXPORT_ENTITY)
+        return (imp, exp) if imp and exp else None
+
+    async def async_battery_calibration(self) -> dict[str, Any] | None:
+        """Real battery efficiency from the grid meter over the SoC log
+        period (up to SOC_LOG_RETENTION_DAYS). None without grid meter."""
+        grid_ids = self._grid_meter_ids()
+        if grid_ids is None:
+            return None
+        data = self.config_entry.data
+        soc_log = {dt_util.parse_datetime(ts): soc for ts, soc in self._stored["soc_log"].items()}
+        if not soc_log:
+            return None
+        now = dt_util.utcnow()
+        start = min(soc_log).replace(minute=0, second=0, microsecond=0)
+        ids = [*grid_ids, data[CONF_PV_ENERGY_ENTITY], data[CONF_HOUSE_ENERGY_ENTITY]]
+        if ev_entity := data.get(CONF_EV_ENERGY_ENTITY):
+            ids.append(ev_entity)
+        series = await async_hourly_energies(self.hass, ids, start, now)
+        result = battery_calibration(
+            series[grid_ids[0]],
+            series[grid_ids[1]],
+            series[data[CONF_PV_ENERGY_ENTITY]],
+            series[data[CONF_HOUSE_ENERGY_ENTITY]],
+            series[ev_entity] if ev_entity else {},
+            soc_log,
+            self.params.capacity_kwh,
+        )
+        result["configured"] = {
+            "charge_efficiency": self.params.charge_efficiency,
+            "discharge_efficiency": self.params.discharge_efficiency,
+            "capacity_kwh": self.params.capacity_kwh,
+        }
         return result
 
     @property

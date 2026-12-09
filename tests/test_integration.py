@@ -83,9 +83,11 @@ async def test_config_flow(hass: HomeAssistant, aioclient_mock) -> None:
                 CONF_PV_FORECAST_ENTRY: fs_entry.entry_id,
                 CONF_PV_ENERGY_ENTITY: "sensor.pv_energy",
                 CONF_HOUSE_ENERGY_ENTITY: "sensor.house_energy",
+                **GRID_METER,
             },
         )
     assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"]["grid_import_entity"] == "sensor.grid_import"
     assert result["data"][CONF_EVCC_URL] == URL
     assert result["options"]["capacity_kwh"] == 20.0
 
@@ -136,6 +138,12 @@ def options() -> dict:
 
 
 @pytest.fixture
+def extra_data() -> dict:
+    """Additional config entry data (override via parametrize)."""
+    return {}
+
+
+@pytest.fixture
 def energy_queries() -> list:
     """Statistic IDs of every batched statistics query, in call order."""
     return []
@@ -152,6 +160,7 @@ async def setup_entry(
     start_time,
     stored_data,
     options,
+    extra_data,
 ):
     """Set up the integration with mocked evcc, PV forecast and history."""
     if start_time is not None:
@@ -176,6 +185,7 @@ async def setup_entry(
             CONF_PV_ENERGY_ENTITY: "sensor.pv_energy",
             CONF_HOUSE_ENERGY_ENTITY: "sensor.house_energy",
             CONF_EV_ENERGY_ENTITY: "sensor.ev_energy",
+            **extra_data,
         },
         options=options,
     )
@@ -638,3 +648,33 @@ async def test_mode_log_records_applied_modes(hass: HomeAssistant, setup_entry) 
     planned = hass.states.get("sensor.pv_battery_optimizer_planned_battery_mode").state
     expected = "normal" if planned == "normal" else f"normal,{planned}"
     assert list(log.values()) == [expected]
+
+
+GRID_METER = {"grid_import_entity": "sensor.grid_import", "grid_export_entity": "sensor.grid_export"}
+
+
+@pytest.mark.parametrize(
+    ("extra_data", "start_time"),
+    [(GRID_METER, datetime(2026, 11, 20, 12, 5, tzinfo=dt_util.UTC))],
+)
+async def test_grid_meter_calibration_in_diagnostics(
+    hass: HomeAssistant, setup_entry, freezer
+) -> None:
+    from custom_components.pv_battery_optimizer.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
+    coordinator = setup_entry.runtime_data
+    for minutes in range(0, 3 * 60, 15):
+        freezer.move_to(datetime(2026, 11, 20, 12, 5, tzinfo=dt_util.UTC) + timedelta(minutes=minutes))
+        await coordinator._async_control_tick()
+    diag = await async_get_config_entry_diagnostics(hass, setup_entry)
+    calibration = diag["battery_calibration"]
+    assert calibration["configured"]["capacity_kwh"] == 20.0
+    # fake data: 1 kWh everywhere, SoC constant -> balance 1 - 1 + 1 - 1 = 0
+    assert calibration["unchanged_hours"] >= 2
+    assert calibration["round_trip"] is None  # no charge/discharge hours
+
+
+async def test_no_calibration_without_grid_meter(hass: HomeAssistant, setup_entry) -> None:
+    assert await setup_entry.runtime_data.async_battery_calibration() is None
