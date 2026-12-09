@@ -316,6 +316,7 @@ def plan_rows(plan: Plan, capacity_kwh: float) -> list[dict[str, Any]]:
             "start": s.slot.start.isoformat(),
             "mode": s.mode.value,
             "price": round(s.slot.import_price, 4),
+            "export": round(s.slot.export_price, 4),
             "pv": round(s.slot.pv_kwh, 3),
             "load": round(s.slot.load_kwh, 3),
             "ev": round(s.slot.ev_kwh, 3),

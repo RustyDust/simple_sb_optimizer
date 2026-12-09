@@ -192,7 +192,14 @@ To compare, go to *Settings → Devices & services → PV Battery Optimizer → 
   - `options_changed`: settings at the time of the plan that differ from the current ones, with their old values. Empty if nothing has changed since.
   - `hours`: for each hour, the planned and actual values of `pv`, `house` (load without EV), `ev`, and the battery level at the end of the hour (`soc_end_plan` / `soc_end_actual`). Actual energies come from the recorder statistics of the configured sensors. The battery level comes from the integration's own log.
   - `summary`: totals over all complete hours that are over, plus the mean and largest deviation of the battery level. A positive deviation means the battery was fuller than planned.
+  - `realized_savings`: what the optimizer actually saved compared with plain self-consumption, based on what really happened rather than on forecasts:
+    - `actual_cost`: grid cost from the actual PV production and consumption, with the battery's charging and discharging derived from the logged battery level.
+    - `baseline_cost`: the same hours simulated in evcc's normal mode (self-consumption, no discharge while the EV charges), starting from the same battery level.
+    - `battery_value_*`: energy left in the battery at the end, valued at the plan's terminal price like the optimizer does, so a fuller battery isn't counted as a loss.
+    - `savings`: the difference. Positive = the optimizer saved money. Battery wear is included in both.
+    - It is an estimate: the comparison is simulated, and individual hours are noisy (1 % battery level steps, charging and discharging within the same hour). Totals over weeks are meaningful. On days without Active control it should be close to 0, which also checks the method.
   - Hours the plan covers only partly (e.g. the first hour of a plan made at 21:07) are listed with `partial: true` and left out of the summary.
+- `savings_total`: planned and realized savings summed over all saved evening plans that have a result (up to 30 days).
 - `current_plan`: the current plan, slot by slot.
 - `pv_correction`: the learned PV correction factors and how many samples they're based on.
 - `pv_forecast`:

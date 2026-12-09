@@ -16,6 +16,17 @@ from .pvmodel import compare_day_ahead
 TO_REDACT = {CONF_PASSWORD}
 
 
+def _savings_total(plan_vs_reality: dict[str, Any]) -> dict[str, Any]:
+    """Planned vs. realized savings over all saved plans with a result."""
+    days = [d for d in plan_vs_reality.values() if d.get("realized_savings")]
+    return {
+        "days": len(days),
+        "hours": sum(d["realized_savings"]["hours"] for d in days),
+        "planned": round(sum(d["planned_savings"] for d in days), 2),
+        "realized": round(sum(d["realized_savings"]["savings"] for d in days), 2),
+    }
+
+
 def _round(value: float | None) -> float | None:
     return None if value is None else round(value, 2)
 
@@ -28,6 +39,7 @@ async def async_get_config_entry_diagnostics(
     live = coordinator.live
     stored = coordinator.stored
 
+    plan_vs_reality = await coordinator.async_evaluate_plans()
     current: dict[str, Any] | None = None
     if data is not None:
         current = {
@@ -81,5 +93,6 @@ async def async_get_config_entry_diagnostics(
             ),
         },
         "current_plan": current,
-        "plan_vs_reality": await coordinator.async_evaluate_plans(),
+        "savings_total": _savings_total(plan_vs_reality),
+        "plan_vs_reality": plan_vs_reality,
     }

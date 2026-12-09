@@ -65,6 +65,7 @@ from .forecast import (
 )
 from .optimizer import BatteryParams, Mode, Plan, Slot, control_mode, optimize, plan_rows
 from .open_meteo import OpenMeteoError
+from .savings import realized_savings
 from .sources import async_hourly_energies, async_hourly_energy, async_pv_forecast
 from .weather_pv import WeatherPvForecast
 
@@ -105,6 +106,24 @@ def _rate_at(rates: list[Rate] | None, when: datetime) -> float | None:
         if r.start <= when < r.end:
             return r.value
     return None
+
+
+def params_from_options(options: dict[str, Any]) -> BatteryParams:
+    o = {**DEFAULT_OPTIONS, **options}
+    cap = float(o[CONF_CAPACITY])
+    return BatteryParams(
+        capacity_kwh=cap,
+        min_soc_kwh=cap * float(o[CONF_MIN_SOC]) / 100,
+        max_soc_kwh=cap * float(o[CONF_MAX_SOC]) / 100,
+        max_charge_kw=float(o[CONF_MAX_CHARGE_KW]),
+        max_discharge_kw=float(o[CONF_MAX_DISCHARGE_KW]),
+        grid_charge_kw=float(o[CONF_GRID_CHARGE_KW]),
+        charge_efficiency=float(o[CONF_CHARGE_EFF]),
+        discharge_efficiency=float(o[CONF_DISCHARGE_EFF]),
+        wear_cost_per_kwh=float(o[CONF_WEAR_COST]),
+        soc_step_kwh=float(o[CONF_SOC_STEP]),
+        min_benefit=float(o[CONF_MIN_BENEFIT]),
+    )
 
 
 class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
@@ -187,21 +206,7 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
 
     @property
     def params(self) -> BatteryParams:
-        o = self.options
-        cap = float(o[CONF_CAPACITY])
-        return BatteryParams(
-            capacity_kwh=cap,
-            min_soc_kwh=cap * float(o[CONF_MIN_SOC]) / 100,
-            max_soc_kwh=cap * float(o[CONF_MAX_SOC]) / 100,
-            max_charge_kw=float(o[CONF_MAX_CHARGE_KW]),
-            max_discharge_kw=float(o[CONF_MAX_DISCHARGE_KW]),
-            grid_charge_kw=float(o[CONF_GRID_CHARGE_KW]),
-            charge_efficiency=float(o[CONF_CHARGE_EFF]),
-            discharge_efficiency=float(o[CONF_DISCHARGE_EFF]),
-            wear_cost_per_kwh=float(o[CONF_WEAR_COST]),
-            soc_step_kwh=float(o[CONF_SOC_STEP]),
-            min_benefit=float(o[CONF_MIN_BENEFIT]),
-        )
+        return params_from_options(self.options)
 
     # --------------------------------------------------------------- planning
 
@@ -533,6 +538,17 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
                 "soc_start": snapshot["soc_start"],
                 "planned_savings": snapshot["savings"],
                 **evaluate_plan(rows, pv, house_only, ev, soc_log, now),
+                "realized_savings": realized_savings(
+                    rows,
+                    pv,
+                    house_only,
+                    ev,
+                    soc_log,
+                    now,
+                    params_from_options(options),
+                    snapshot["terminal_price"],
+                    float(options.get(CONF_FEEDIN_PRICE, DEFAULT_OPTIONS[CONF_FEEDIN_PRICE])),
+                ),
             }
         return result
 

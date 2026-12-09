@@ -287,6 +287,8 @@ async def test_evening_plan_snapshot_and_diagnostics(
     assert diag["current_plan"]["rows"]
     day = diag["plan_vs_reality"]["2026-11-20"]
     assert day["pv_source"] == "forecast"
+    assert "realized_savings" in day
+    assert diag["savings_total"]["days"] >= 0
     assert day["options_changed"] == {}
     summary = day["summary"]
     assert summary["hours_evaluated"] >= 2
