@@ -121,3 +121,37 @@ def test_ev_outside_the_house_sensor() -> None:
 
     blind = battery_calibration(imp, exp, pv, house, {}, soc_log, CAP)
     assert blind["balance_offset_kwh_per_hour"] > 0.3
+
+
+def test_efficiency_by_power() -> None:
+    """Poor efficiency at low power, good efficiency when grid charging at
+    8 kW: the overall figure mixes both, the bands separate them."""
+    rng = random.Random(3)
+    imp, exp, pv, house, soc_log = {}, {}, {}, {}, {}
+    soc = 4.0
+    for i in range(30 * 24):
+        hour = T0 + i * H
+        hod = i % 24
+        load = rng.uniform(0.3, 0.9)
+        soc_log[hour] = round(soc / CAP * 100)
+        if hod in (3, 4) and i // 24 % 2 == 0:  # grid charge every other night
+            ac = min(8.0, (CAP - soc) / 0.95)
+            soc += ac * 0.95
+            grid = load + ac
+        else:  # low-power discharge for the base load
+            ac = min(load, max(0.0, soc - 1.0) * 0.70)
+            soc -= ac / 0.70
+            grid = load - ac
+        imp[hour], exp[hour] = max(grid, 0.0), max(-grid, 0.0)
+        pv[hour] = 0.0
+        house[hour] = load
+    soc_log[T0 + 30 * 24 * H] = round(soc / CAP * 100)
+
+    result = battery_calibration(imp, exp, pv, house, {}, soc_log, CAP)
+    charge = {b["kw"]: b for b in result["by_power"]["charge"]}
+    discharge = {b["kw"]: b for b in result["by_power"]["discharge"]}
+    assert charge[">=3"]["hours"] > 10
+    assert charge[">=3"]["efficiency"] == pytest.approx(0.95, abs=0.02)
+    assert charge["0.3-1"]["efficiency"] is None  # no low-power charging
+    assert discharge["0.3-1"]["efficiency"] == pytest.approx(0.70, abs=0.03)
+    assert discharge[">=3"]["hours"] == 0

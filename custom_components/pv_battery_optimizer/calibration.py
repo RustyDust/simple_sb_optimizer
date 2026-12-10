@@ -25,10 +25,36 @@ HOUR = timedelta(hours=1)
 MIN_FLOW_KWH = 0.3  # battery energy per hour to count as a charge/discharge hour
 EV_CHARGING_KWH = 0.05
 MIN_HOURS = 10
+# power bands (mean kW over the hour = kWh in the hour); converters are much
+# less efficient at low power, so a single figure mixes very different cases
+POWER_BANDS = ((0.3, 1.0), (1.0, 3.0), (3.0, None))
+# SoC comes in 1 % steps; below this much energy a band's figure is noise
+MIN_BAND_KWH = 3.0
 
 
 def _ratio(num: float, den: float) -> float | None:
     return round(num / den, 3) if den > 0 else None
+
+
+def _add(bands: list[list[float]], ac: float, soc_change: float) -> None:
+    for i, (low, high) in enumerate(POWER_BANDS):
+        if ac >= low and (high is None or ac < high):
+            bands[i][0] += 1
+            bands[i][1] += ac
+            bands[i][2] += soc_change
+            return
+
+
+def _band(index: int, hours: int, ac: float, soc_change: float, efficiency: float | None) -> dict[str, Any]:
+    low, high = POWER_BANDS[index]
+    return {
+        "kw": f"{low:g}-{high:g}" if high is not None else f">={low:g}",
+        "hours": hours,
+        "ac_kwh": round(ac, 2),
+        "battery_kwh": round(soc_change, 2),
+        # only with enough energy for the 1 % SoC steps to average out
+        "efficiency": efficiency if soc_change >= MIN_BAND_KWH else None,
+    }
 
 
 def battery_calibration(
@@ -48,6 +74,9 @@ def battery_calibration(
     idle_drain: list[float] = []
     unchanged_balance: list[float] = []
     imports: list[float] = []
+    # per band: [hours, ac, soc change]
+    charge_bands = [[0, 0.0, 0.0] for _ in POWER_BANDS]
+    discharge_bands = [[0, 0.0, 0.0] for _ in POWER_BANDS]
 
     for hour in sorted(grid_import):
         imp = grid_import[hour]
@@ -66,10 +95,12 @@ def battery_calibration(
             charge_hours += 1
             charge_ac += ac
             charge_stored += stored
+            _add(charge_bands, ac, stored)
         elif ac < -MIN_FLOW_KWH and stored < 0:
             discharge_hours += 1
             discharge_ac += -ac
             discharge_drawn += -stored
+            _add(discharge_bands, -ac, -stored)
         if abs(ac) < 0.05:
             idle_drain.append(-stored)
         if soc0 == soc1:
@@ -84,6 +115,17 @@ def battery_calibration(
     drawn_net = discharge_drawn - max(standby, 0.0) * discharge_hours
     charge_eff = _ratio(stored_net, charge_ac) if charge_hours >= MIN_HOURS else None
     discharge_eff = _ratio(discharge_ac, drawn_net) if discharge_hours >= MIN_HOURS else None
+    standby_used = max(standby, 0.0)
+    by_power = {
+        "charge": [
+            _band(i, hours, ac, stored, _ratio(stored + standby_used * hours, ac))
+            for i, (hours, ac, stored) in enumerate(charge_bands)
+        ],
+        "discharge": [
+            _band(i, hours, ac, drawn, _ratio(ac, drawn - standby_used * hours))
+            for i, (hours, ac, drawn) in enumerate(discharge_bands)
+        ],
+    }
     nonzero = [v for v in imports if v > 0.001]
     whole = sum(1 for v in nonzero if abs(v - round(v)) < 0.001)
     return {
@@ -99,6 +141,10 @@ def battery_calibration(
             "ac_kwh": round(discharge_ac, 2),
             "efficiency": discharge_eff,
         },
+        # the same split by mean power of the hour; with a wrong capacity
+        # setting all charge bands are off by the same factor, so compare
+        # the bands with each other rather than with the configured value
+        "by_power": by_power,
         "round_trip": round(charge_eff * discharge_eff, 3)
         if charge_eff is not None and discharge_eff is not None
         else None,
