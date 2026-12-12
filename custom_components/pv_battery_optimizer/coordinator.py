@@ -636,6 +636,8 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
             ev,
             soc_log,
             self.params.capacity_kwh,
+            max_power_kw=max(self.params.max_charge_kw, self.params.grid_charge_kw),
+            ev_configured=bool(ev_entity),
         )
         result["ev_sensor"] = bool(ev_entity)
         result["configured"] = {

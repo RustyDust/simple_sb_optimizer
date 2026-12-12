@@ -155,3 +155,26 @@ def test_efficiency_by_power() -> None:
     assert charge["0.3-1"]["efficiency"] is None  # no low-power charging
     assert discharge["0.3-1"]["efficiency"] == pytest.approx(0.70, abs=0.03)
     assert discharge[">=3"]["hours"] == 0
+
+
+def test_unseen_ev_charging_is_skipped() -> None:
+    """EV charging the sensors miss: a dropped (missing) EV hour, a counter
+    reporting an hour late, and an hour nobody sees at all."""
+    imp, exp, pv, house, soc_log = simulate(30, 0.92, 0.90, 0.03)
+    ev = {h: 0.0 for h in imp}
+    unseen = []
+    for day in range(0, 30, 3):
+        base = T0 + (day * 24 + 18) * H
+        for k in range(4):
+            imp[base + k * H] += 11.0
+        ev[base] = 11.0
+        ev.pop(base + H)  # dropped as negative
+        ev[base + 3 * H] = 22.0  # 19:00 and 20:00 reported late
+        unseen.append(base + 2 * H)
+    with_ev = {h: v + ev.get(h, 0.0) for h, v in house.items()}
+
+    result = battery_calibration(imp, exp, pv, with_ev, ev, soc_log, CAP, max_power_kw=4.0, ev_configured=True)
+    assert result["ev_skipped_hours"] == 20  # missing + hour after an EV hour
+    assert result["implausible_hours"] == 10  # 20:00, no EV value at all
+    assert result["implausible"][0][0] == unseen[0].isoformat()
+    assert result["round_trip"] == pytest.approx(0.92 * 0.90, abs=0.02)

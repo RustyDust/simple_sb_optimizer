@@ -30,6 +30,11 @@ MIN_HOURS = 10
 POWER_BANDS = ((0.3, 1.0), (1.0, 3.0), (3.0, None))
 # SoC comes in 1 % steps; below this much energy a band's figure is noise
 MIN_BAND_KWH = 3.0
+# an hour whose battery energy is beyond what the battery can do has a
+# consumer the sensors don't see (typically EV charging); margin for losses
+PLAUSIBLE_FACTOR = 1.3
+PLAUSIBLE_MARGIN_KWH = 0.5
+MAX_LISTED = 24
 
 
 def _ratio(num: float, den: float) -> float | None:
@@ -65,9 +70,21 @@ def battery_calibration(
     ev: dict[datetime, float],
     soc_log: dict[datetime, float],
     capacity_kwh: float,
+    max_power_kw: float | None = None,
+    ev_configured: bool = False,
 ) -> dict[str, Any]:
     """Efficiencies, standby consumption and data checks from hourly data
-    (kWh keyed by UTC hour start) and the SoC log (% at 15-min slot starts)."""
+    (kWh keyed by UTC hour start) and the SoC log (% at 15-min slot starts).
+
+    With an EV sensor, hours it has no value for (e.g. dropped as negative)
+    and the hour after EV charging (counters reporting late) are skipped as
+    well. Hours with more battery energy than max_power_kw allows are
+    skipped and listed."""
+    limit = max_power_kw * PLAUSIBLE_FACTOR + PLAUSIBLE_MARGIN_KWH if max_power_kw else None
+    implausible: list[list[Any]] = []
+    ev_skipped = 0
+    # a sensor without any statistics would otherwise block everything
+    ev_gaps = ev_configured and bool(ev)
     charge_ac = charge_stored = 0.0
     discharge_ac = discharge_drawn = 0.0
     charge_hours = discharge_hours = 0
@@ -89,8 +106,14 @@ def battery_calibration(
             continue
         if ev.get(hour, 0.0) > EV_CHARGING_KWH:
             continue
+        if ev_gaps and (hour not in ev or ev.get(hour - HOUR, 0.0) > EV_CHARGING_KWH):
+            ev_skipped += 1
+            continue
         ac = imp - exp + p - h  # > 0: into the battery
         stored = (soc1 - soc0) / 100 * capacity_kwh
+        if limit is not None and abs(ac) > limit:
+            implausible.append([hour.isoformat(), round(ac, 2), round(stored, 2)])
+            continue
         if ac > MIN_FLOW_KWH and stored > 0:
             charge_hours += 1
             charge_ac += ac
@@ -153,6 +176,12 @@ def battery_calibration(
         if len(idle_drain) >= MIN_HOURS
         else None,
         "idle_hours": len(idle_drain),
+        # skipped: no EV value, or right after EV charging
+        "ev_skipped_hours": ev_skipped,
+        # skipped: more battery energy than the battery can take or give
+        # [hour, battery AC kWh, SoC change kWh], most recent last
+        "implausible_hours": len(implausible),
+        "implausible": implausible[-MAX_LISTED:],
         # mean balance in hours without SoC change; far from 0 = sensors
         # (PV, house, meter) don't add up
         "balance_offset_kwh_per_hour": round(sum(unchanged_balance) / len(unchanged_balance), 3)
