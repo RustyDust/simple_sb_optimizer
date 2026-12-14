@@ -69,7 +69,7 @@ from .forecast import (
 )
 from .optimizer import BatteryParams, Mode, Plan, Slot, control_mode, optimize, plan_rows
 from .open_meteo import OpenMeteoError
-from .savings import realized_savings
+from .savings import Period, realized_savings
 from .sources import async_hourly_energies, async_hourly_energy, async_pv_forecast
 from .weather_pv import WeatherPvForecast
 
@@ -503,8 +503,9 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
             del log[ts]
         self._store.async_delay_save(lambda: self._stored, 300)
 
-    async def async_evaluate_plans(self) -> dict[str, Any]:
-        """Plan vs. reality for all saved evening plans.
+    async def async_evaluate_plans(self) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """Plan vs. reality for all saved evening plans, and the realized
+        savings in total (None before the first logged mode).
 
         The actual energies of all plans are read with a single statistics
         query - one query per plan and sensor made the diagnostics download
@@ -532,7 +533,7 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
             first = start if first is None else min(first, start)
             last = end if last is None else max(last, end)
         if not plans:
-            return {}
+            return {}, None
 
         ids = [data[CONF_PV_ENERGY_ENTITY], data[CONF_HOUSE_ENERGY_ENTITY]]
         if ev_entity := data.get(CONF_EV_ENERGY_ENTITY):
@@ -545,6 +546,31 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
         grid_import = series[grid_ids[0]] if grid_ids else {}
         grid_export = series[grid_ids[1]] if grid_ids else {}
         house_only = self._house_without_ev(house, ev)
+
+        realized, total = realized_savings(
+            [
+                Period(
+                    key=day,
+                    rows=snapshot["rows"],
+                    params=params_from_options(snapshot.get("options", {})),
+                    terminal_price=snapshot["terminal_price"],
+                    default_export_price=float(
+                        snapshot.get("options", {}).get(
+                            CONF_FEEDIN_PRICE, DEFAULT_OPTIONS[CONF_FEEDIN_PRICE]
+                        )
+                    ),
+                )
+                for day, snapshot in plans
+            ],
+            pv,
+            house_only,
+            ev,
+            soc_log,
+            mode_log,
+            now,
+        )
+        if total is not None:
+            total["planned"] = round(sum(snap["savings"] for day, snap in plans if day in realized), 2)
 
         result: dict[str, Any] = {}
         for day, snapshot in plans:
@@ -566,18 +592,7 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
                 "soc_start": snapshot["soc_start"],
                 "planned_savings": snapshot["savings"],
                 **evaluate_plan(rows, pv, house_only, ev, soc_log, now),
-                "realized_savings": realized_savings(
-                    rows,
-                    pv,
-                    house_only,
-                    ev,
-                    soc_log,
-                    mode_log,
-                    now,
-                    params_from_options(options),
-                    snapshot["terminal_price"],
-                    float(options.get(CONF_FEEDIN_PRICE, DEFAULT_OPTIONS[CONF_FEEDIN_PRICE])),
-                ),
+                "realized_savings": realized.get(day),
             }
             if grid_ids:
                 # measured: what the grid really cost in this period
@@ -588,7 +603,7 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
                     now,
                     float(options.get(CONF_FEEDIN_PRICE, DEFAULT_OPTIONS[CONF_FEEDIN_PRICE])),
                 )
-        return result
+        return result, total
 
     @property
     def _house_includes_ev(self) -> bool:

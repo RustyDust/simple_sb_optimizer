@@ -298,7 +298,7 @@ async def test_evening_plan_snapshot_and_diagnostics(
     day = diag["plan_vs_reality"]["2026-11-20"]
     assert day["pv_source"] == "forecast"
     assert "realized_savings" in day
-    assert diag["savings_total"]["days"] >= 0
+    assert "savings_total" in diag
     assert day["options_changed"] == {}
     summary = day["summary"]
     assert summary["hours_evaluated"] >= 2
@@ -581,7 +581,7 @@ async def test_plan_vs_reality_shows_pv_source_and_changed_options(
     hass: HomeAssistant, setup_entry, energy_queries
 ) -> None:
     energy_queries.clear()
-    result = await setup_entry.runtime_data.async_evaluate_plans()
+    result, _total = await setup_entry.runtime_data.async_evaluate_plans()
     # all plans and sensors in one statistics query
     assert energy_queries == [["sensor.pv_energy", "sensor.house_energy", "sensor.ev_energy"]]
     # the actual energies still reach each plan

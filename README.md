@@ -198,11 +198,12 @@ To compare, go to *Settings → Devices & services → PV Battery Optimizer → 
   - `options_changed`: settings at the time of the plan that differ from the current ones, with their old values. Empty if nothing has changed since.
   - `hours`: for each hour, the planned and actual values of `pv`, `house` (load without EV), `ev`, and the battery level at the end of the hour (`soc_end_plan` / `soc_end_actual`). Actual energies come from the recorder statistics of the configured sensors. The battery level comes from the integration's own log.
   - `summary`: totals over all complete hours that are over, plus the mean and largest deviation of the battery level. A positive deviation means the battery was fuller than planned.
-  - `realized_savings`: what the optimizer's decisions actually brought, based on what really happened rather than on forecasts. Both sides are simulated with the same battery model on the actual PV production and consumption, 15 minutes at a time:
+  - `realized_savings`: what the optimizer's decisions actually brought, based on what really happened rather than on forecasts. Both sides are simulated with the same battery model on the actual PV production and consumption, 15 minutes at a time, in one continuous run over all plans since the mode log exists (see `savings_total`). Each plan supplies the prices from its start until the next plan begins.
     - `cost_with_optimizer`: with the battery modes that were really sent to evcc (logged every 15 minutes). In charge slots the battery takes in what it actually charged.
     - `cost_baseline`: plain self-consumption all the time (evcc's normal mode, no discharge while the EV charges).
-    - `battery_value_*`: energy left in the battery at the end, valued at the plan's terminal price like the optimizer does.
-    - `savings`: the difference. Positive = the decisions saved money. Battery wear is included in both.
+    - `soc_start_*`, `soc_end_*`: battery level of both sides at the start and end of the period. Both sides start once from the measured level; after that each keeps its own.
+    - `carried_out`: value of the extra energy the optimizer side has in the battery at the end (negative: less), at the plan's terminal price. It is deducted again in the next period as `carried_in`, so energy bought on one day and used on the next counts for the day it is used.
+    - `savings`: cost difference plus `carried_out` minus `carried_in`. Positive = the decisions saved money. Battery wear is included in both. The days add up exactly to `savings_total.realized`.
     - `slots`, `mode_log_coverage`: how many 15-min slots were normal / hold / charge, and the share with a logged mode (missing slots count as normal).
     - Because both sides share the model, its imperfections (efficiency, control lag, sensor differences) largely cancel out. Days without any hold or charge give exactly 0.
     - Needs the mode log, which exists from 0.2.0 beta 7 on; earlier plans show `null`.
@@ -218,7 +219,7 @@ To compare, go to *Settings → Devices & services → PV Battery Optimizer → 
   - `meter_whole_kwh_only`: `true` if the meter only reports whole kWh. Many meters do that until the PIN from the metering operator is entered; the hourly figures are then useless.
   - To adopt the result, set *Charge efficiency* and *Discharge efficiency* in the options. Let a few weeks of data accumulate first.
 - `sensor_check`: hours in the last 31 days in which a configured energy sensor went backwards (negative energy), with the value. Such hours are ignored everywhere (forecasts, evaluation, calibration). A typical cause is a wallbox counter that first counts a running session and later drops it again.
-- `savings_total`: planned and realized savings summed over the saved evening plans that have a realized result (up to 30 days).
+- `savings_total`: the continuous simulation over all saved evening plans since the mode log exists (up to 30 days): `realized` savings, the `planned` savings of the same days, total costs of both sides, `carried_out` (value of the battery difference at the end, already included) and `skipped_hours` (hours without PV or consumption data).
 - `current_plan`: the current plan, slot by slot.
 - `pv_correction`: the learned PV correction factors and how many samples they're based on.
 - `pv_forecast`:

@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from custom_components.pv_battery_optimizer.optimizer import BatteryParams
-from custom_components.pv_battery_optimizer.savings import realized_savings
+from custom_components.pv_battery_optimizer.savings import Period, realized_savings
 
 T0 = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
 H = timedelta(hours=1)
@@ -43,18 +43,20 @@ def modes(per_hour: list[str]) -> dict:
     return {T0 + i * H + q * Q: [m] for i, m in enumerate(per_hour) for q in range(4)}
 
 
-def evaluate(prices, pv, load, soc_log, mode_log, ev=None, terminal=0.10, **kw):
-    return realized_savings(
-        kw.get("rows", rows(prices)),
-        series(pv),
-        series(load),
-        ev or {},
-        soc_log,
-        mode_log,
-        T0 + len(prices) * H,
-        P,
-        terminal,
-        0.08,
+def single(plan, pv, load, ev, soc_log, mode_log, now, terminal):
+    """One plan period: its result, checked against the total."""
+    per_day, total = realized_savings(
+        [Period("d", plan, P, terminal, 0.08)], pv, load, ev, soc_log, mode_log, now
+    )
+    if total is None:
+        return None
+    assert total["realized"] == pytest.approx(per_day["d"]["savings"], abs=0.006)
+    return per_day["d"]
+
+
+def evaluate(prices, pv, load, soc_log, mode_log, ev=None, terminal=0.10):
+    return single(
+        rows(prices), series(pv), series(load), ev or {}, soc_log, mode_log, T0 + len(prices) * H, terminal
     )
 
 
@@ -123,22 +125,57 @@ def test_periods_before_mode_logging_are_not_evaluated() -> None:
 
 
 def test_partial_first_hour_hourly_tariff_and_gap() -> None:
-    plan = rows([0.3, 0.3, 0.3, 0.3], quarter=False)
+    plan = rows([0.3] * 5, quarter=False)  # last hourly row counts as 15 min
     plan[0]["start"] = (T0 + timedelta(minutes=7)).isoformat()  # plan made at 00:07
-    result = realized_savings(
+    result = single(
         plan,
-        {T0 + i * H: 0.0 for i in (0, 1, 3)},  # 02:00 missing: evaluation stops there
+        {T0 + i * H: 0.0 for i in (0, 1, 3)},  # 02:00 missing: skipped
         series([1.0] * 4),
         {},
         {T0 + H: 30.0},
         modes(["hold"] * 4),
         T0 + 4 * H,
-        P,
         0.2,
-        0.08,
     )
-    assert result["hours"] == 1  # only 01:00-02:00
-    assert result["slots"]["hold"] == 4
+    assert result["hours"] == 2  # 01:00 and 03:00
+    assert result["slots"]["hold"] == 8
+
+
+def test_energy_carried_into_the_next_day_counts_there() -> None:
+    """Day 1 charges cheaply late in the period, day 2 uses the energy at
+    high prices. Per day, day 1 only gets the terminal value of the extra
+    energy; day 2 gets the rest. The days add up to the total."""
+    day1 = rows([0.30, 0.30, 0.10, 0.10])
+    day2 = rows([0.45, 0.45, 0.45, 0.45], start=T0 + 4 * H)
+    soc_log = {T0: 5.0}
+    mode_log = modes(["normal"] * 8)
+    for q in range(8, 12):  # charge 1 kWh per slot in the first cheap hour
+        mode_log[T0 + q * Q] = ["charge"]
+        soc_log[T0 + q * Q] = 5.0 + 5 * (q - 8)
+        soc_log[T0 + (q + 1) * Q] = 5.0 + 5 * (q - 7)
+    for q in range(12, 16):
+        mode_log[T0 + q * Q] = ["hold"]
+    pv = {T0 + i * H: 0.0 for i in range(8)}
+    load = {T0 + i * H: 1.0 for i in range(8)}
+    per_day, total = realized_savings(
+        [Period("1", day1, P, 0.25, 0.08), Period("2", day2, P, 0.25, 0.08)],
+        pv,
+        load,
+        {},
+        soc_log,
+        mode_log,
+        T0 + 8 * H,
+    )
+    d1, d2 = per_day["1"], per_day["2"]
+    assert d1["carried_out"] > 0
+    assert d2["carried_in"] == d1["carried_out"]
+    assert d2["soc_start_with_optimizer"] == d1["soc_end_with_optimizer"]
+    assert d2["savings"] > 0
+    assert total["days"] == 2
+    assert total["hours"] == 8
+    assert total["realized"] == pytest.approx(d1["savings"] + d2["savings"], abs=0.01)
+    # cheap charge at 0.10 used at 0.45 pays off overall
+    assert total["realized"] > 0
 
 
 def test_baseline_does_not_discharge_into_the_ev() -> None:
