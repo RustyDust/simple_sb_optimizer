@@ -25,7 +25,12 @@ plan supplies the prices from its start until the next plan begins. Energy
 one side has more in the battery at the end of a plan period is valued at
 that plan's terminal price and carried into the next period, where its
 value is deducted again - so it counts for the day it is used, and the
-days add up exactly to the total. Battery wear is included on both sides.
+days add up exactly to the total.
+
+During battery maintenance the battery follows its own program, whatever
+the optimizer or evcc want. Those hours are skipped; afterwards both sides
+start again from the measured SoC, and the value of the battery difference
+they had before is credited once (``maintenance_settled``). Battery wear is included on both sides.
 Hourly PV and consumption are spread evenly over the four slots of an hour.
 """
 
@@ -80,6 +85,8 @@ class _Acc:
     counts: dict[str, int] = field(default_factory=lambda: {m.value: 0 for m in Mode})
     soc_start: tuple[float, float] = (0.0, 0.0)
     soc_end: tuple[float, float] = (0.0, 0.0)
+    settled: float = 0.0
+    maintenance_hours: int = 0
 
 
 def _ceil_hour(ts: datetime) -> datetime:
@@ -95,15 +102,18 @@ def realized_savings(
     soc_log: dict[datetime, float],
     mode_log: dict[datetime, list[str]],
     now: datetime,
+    maintenance: set[datetime] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any] | None]:
     """Realized savings per plan period and in total.
 
     ``actual_house`` is the household load without EV, ``soc_log`` maps UTC
     15-min slot starts to the SoC (%) measured at that moment, ``mode_log``
     to the battery modes sent to evcc during the slot. Hours without PV or
-    consumption data are skipped. Periods before the first logged mode get
-    no result.
+    consumption data are skipped, as are hours with a battery maintenance
+    slot (``maintenance``: UTC 15-min slot starts). Periods before the first
+    logged mode get no result.
     """
+    maintenance = maintenance or set()
     periods = sorted((p for p in periods if p.rows), key=lambda p: p.rows[0]["start"])
     if not periods or not mode_log:
         return {}, None
@@ -124,7 +134,9 @@ def realized_savings(
     soc_opt: float | None = None
     soc_base = 0.0
     acc: dict[int, _Acc] = {}
-    skipped = 0
+    skipped = maintenance_total = 0
+    resync = False
+    last_i: int | None = None
     while hour + HOUR <= now and last_data is not None and hour <= last_data:
         i = period_of(hour)
         pv, house = actual_pv.get(hour), actual_house.get(hour)
@@ -132,12 +144,27 @@ def realized_savings(
             hour += HOUR
             continue
         p = periods[i].params
-        if soc_opt is None:
+        if any(hour + q * QUARTER in maintenance for q in range(4)):
+            maintenance_total += 1
+            if i in acc:
+                acc[i].maintenance_hours += 1
+            resync = soc_opt is not None
+            hour += HOUR
+            continue
+        settle = 0.0
+        if soc_opt is None or resync:
             soc0 = soc_log.get(hour)
             if soc0 is None or pv is None or house is None:
+                skipped += soc_opt is not None
                 hour += HOUR
                 continue
+            if resync and last_i is not None:
+                lp = periods[last_i]
+                settle = _terminal_value(soc_opt, lp.params, lp.terminal_price) - _terminal_value(
+                    soc_base, lp.params, lp.terminal_price
+                )
             soc_opt = soc_base = soc0 / 100 * p.capacity_kwh
+            resync = False
         if pv is None or house is None:
             skipped += 1
             hour += HOUR
@@ -145,6 +172,7 @@ def realized_savings(
         if i not in acc:
             acc[i] = _Acc(soc_start=(soc_opt, soc_base))
         a = acc[i]
+        a.settled += settle
         ev = actual_ev.get(hour, 0.0)
         slots = []
         for q in range(4):
@@ -185,6 +213,7 @@ def realized_savings(
             soc_opt, soc_base = r_opt.soc_end, r_base.soc_end
         a.hours += 1
         a.soc_end = (soc_opt, soc_base)
+        last_i = i
         hour += HOUR
 
     results: dict[str, dict[str, Any]] = {}
@@ -199,7 +228,7 @@ def realized_savings(
         value_opt = _terminal_value(end_opt, p, period.terminal_price)
         value_base = _terminal_value(end_base, p, period.terminal_price)
         carried_out = value_opt - value_base
-        savings = (a.cost_base - a.cost_opt) + carried_out - carried_in
+        savings = (a.cost_base - a.cost_opt) + carried_out - carried_in + a.settled
         results[period.key] = {
             "hours": a.hours,
             # share of slots with a logged mode; the rest counts as normal
@@ -215,6 +244,10 @@ def realized_savings(
             # (< 0: less) at the start and end, at the terminal prices
             "carried_in": round(carried_in, 3),
             "carried_out": round(carried_out, 3),
+            # battery maintenance: hours left out, and the value of the
+            # battery difference credited when both sides restarted
+            "maintenance_hours": a.maintenance_hours,
+            "maintenance_settled": round(a.settled, 3),
             # > 0: the optimizer's decisions saved money
             "savings": round(savings, 3),
         }
@@ -229,6 +262,7 @@ def realized_savings(
         "days": len(results),
         "hours": hours,
         "skipped_hours": skipped,
+        "maintenance_hours": maintenance_total,
         "cost_with_optimizer": round(cost_opt, 2),
         "cost_baseline": round(cost_base, 2),
         # value of the battery difference at the end, already in the total

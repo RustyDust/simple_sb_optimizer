@@ -2,16 +2,66 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder import get_instance, history
 from homeassistant.components.recorder.statistics import statistics_during_period
 from homeassistant.const import UnitOfEnergy
 from homeassistant.core import HomeAssistant
 from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
 
+from .const import MAINTENANCE_ACTIVE_STATES
 from .forecast import to_hourly
+
+QUARTER = timedelta(minutes=15)
+
+
+def is_active_state(state: str | None) -> bool:
+    return state is not None and state.lower() in MAINTENANCE_ACTIVE_STATES
+
+
+async def async_active_periods(
+    hass: HomeAssistant, entity_id: str, start: datetime, end: datetime
+) -> list[tuple[datetime, datetime]]:
+    """Periods in which the entity was in an active state (on/true),
+    from the recorder history. An open period ends at ``end``."""
+    states = await get_instance(hass).async_add_executor_job(
+        history.state_changes_during_period,
+        hass,
+        start,
+        end,
+        entity_id,
+        True,  # no attributes
+        False,  # ascending
+        None,  # no limit
+        True,  # include the state at start
+    )
+    periods: list[tuple[datetime, datetime]] = []
+    since: datetime | None = None
+    for state in states.get(entity_id, []):
+        changed = max(state.last_changed, start)
+        if is_active_state(state.state):
+            if since is None:
+                since = changed
+        elif since is not None:
+            periods.append((since, changed))
+            since = None
+    if since is not None:
+        periods.append((since, end))
+    return periods
+
+
+def active_slots(periods: list[tuple[datetime, datetime]]) -> set[datetime]:
+    """UTC 15-min slot starts that overlap one of the periods."""
+    slots: set[datetime] = set()
+    for begin, finish in periods:
+        begin = dt_util.as_utc(begin)
+        slot = begin.replace(minute=begin.minute - begin.minute % 15, second=0, microsecond=0)
+        while slot < finish:
+            slots.add(slot)
+            slot += QUARTER
+    return slots
 
 
 # below this an hourly change counts as a sensor error, above it as rounding

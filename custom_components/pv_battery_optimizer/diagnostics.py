@@ -49,6 +49,7 @@ async def async_get_config_entry_diagnostics(
             "enabled": coordinator.control_enabled,
             "applied_mode": coordinator.applied_mode.value if coordinator.applied_mode else None,
             "desired_mode": (m.value if (m := coordinator.desired_mode()) else None),
+            "maintenance_active": coordinator.maintenance_active,
         },
         "live": None
         if live is None

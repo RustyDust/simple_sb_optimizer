@@ -781,3 +781,60 @@ async def test_house_includes_ev_setting(
 ) -> None:
     house, ev = {T: 3.0}, {T: 2.0}
     assert setup_entry.runtime_data._house_without_ev(house, ev) == expected
+
+
+async def test_maintenance_periods_from_history(hass: HomeAssistant, freezer) -> None:
+    """Against the real recorder: the sonnen battery care sensor reports a
+    bool, which HA stores as "True"/"False"."""
+    from pytest_homeassistant_custom_component.components.recorder.common import (
+        async_wait_recording_done,
+    )
+
+    from custom_components.pv_battery_optimizer.sources import active_slots, async_active_periods
+
+    t0 = datetime(2026, 12, 20, 10, 0, tzinfo=dt_util.UTC)
+    for offset, state in ((0, "False"), (130, "True"), (1700, "False"), (1800, "True")):
+        freezer.move_to(t0 + timedelta(minutes=offset))
+        hass.states.async_set("sensor.battery_care", state)
+        await hass.async_block_till_done()
+    await async_wait_recording_done(hass)
+
+    end = t0 + timedelta(minutes=1830)
+    periods = await async_active_periods(hass, "sensor.battery_care", t0, end)
+    assert periods == [
+        (t0 + timedelta(minutes=130), t0 + timedelta(minutes=1700)),
+        (t0 + timedelta(minutes=1800), end),  # still active
+    ]
+    slots = active_slots(periods[:1])
+    assert min(slots) == t0 + timedelta(minutes=120)  # 12:10 lies in the 12:00 slot
+    assert max(slots) == t0 + timedelta(minutes=1695)
+    assert await async_active_periods(hass, "sensor.unknown", t0, end) == []
+
+
+MAINTENANCE = {"maintenance_entity": "sensor.battery_care"}
+
+
+@pytest.mark.parametrize("extra_data", [MAINTENANCE])
+async def test_no_control_during_battery_maintenance(
+    hass: HomeAssistant, setup_entry, aioclient_mock
+) -> None:
+    from custom_components.pv_battery_optimizer.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
+    coordinator = setup_entry.runtime_data
+    hass.states.async_set("sensor.battery_care", "True")
+    calls_before = len(aioclient_mock.mock_calls)
+    await coordinator.async_set_control(True)
+    await coordinator._async_control_tick()
+    mode_calls = [c for c in aioclient_mock.mock_calls[calls_before:] if "batterymode" in str(c[1])]
+    assert mode_calls == []
+    assert coordinator.applied_mode is None
+
+    diag = await async_get_config_entry_diagnostics(hass, setup_entry)
+    assert diag["control"]["maintenance_active"] is True
+    assert "battery_maintenance" in diag["sensor_check"]
+
+    hass.states.async_set("sensor.battery_care", "False")
+    await coordinator._async_control_tick()
+    assert coordinator.applied_mode is not None  # back in control

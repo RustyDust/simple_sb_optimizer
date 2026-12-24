@@ -178,3 +178,14 @@ def test_unseen_ev_charging_is_skipped() -> None:
     assert result["implausible_hours"] == 10  # 20:00, no EV value at all
     assert result["implausible"][0][0] == unseen[0].isoformat()
     assert result["round_trip"] == pytest.approx(0.92 * 0.90, abs=0.02)
+
+
+def test_maintenance_hours_are_skipped() -> None:
+    imp, exp, pv, house, soc_log = simulate(30, 0.92, 0.90, 0.03)
+    full = battery_calibration(imp, exp, pv, house, {}, soc_log, CAP)
+    maintenance = {T0 + i * H for i in range(48, 72)}
+    result = battery_calibration(imp, exp, pv, house, {}, soc_log, CAP, maintenance_hours=maintenance)
+    assert result["maintenance_hours"] == 24
+    assert result["charge"]["hours"] + result["discharge"]["hours"] < (
+        full["charge"]["hours"] + full["discharge"]["hours"]
+    )

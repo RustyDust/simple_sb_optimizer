@@ -29,6 +29,7 @@ from .const import (
     CONF_HOUSE_ENERGY_ENTITY,
     CONF_HOUSE_INCLUDES_EV,
     CONF_LOAD_HISTORY_DAYS,
+    CONF_MAINTENANCE_ENTITY,
     CONF_MAX_CHARGE_KW,
     CONF_MAX_DISCHARGE_KW,
     CONF_MAX_SOC,
@@ -70,7 +71,14 @@ from .forecast import (
 from .optimizer import BatteryParams, Mode, Plan, Slot, control_mode, optimize, plan_rows
 from .open_meteo import OpenMeteoError
 from .savings import Period, realized_savings
-from .sources import async_hourly_energies, async_hourly_energy, async_pv_forecast
+from .sources import (
+    active_slots,
+    async_active_periods,
+    async_hourly_energies,
+    async_hourly_energy,
+    async_pv_forecast,
+    is_active_state,
+)
 from .weather_pv import WeatherPvForecast
 
 MAX_HORIZON = timedelta(hours=48)
@@ -546,6 +554,7 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
         grid_import = series[grid_ids[0]] if grid_ids else {}
         grid_export = series[grid_ids[1]] if grid_ids else {}
         house_only = self._house_without_ev(house, ev)
+        maintenance = active_slots(await self.async_maintenance_periods(first, last))
 
         realized, total = realized_savings(
             [
@@ -568,6 +577,7 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
             soc_log,
             mode_log,
             now,
+            maintenance,
         )
         if total is not None:
             total["planned"] = round(sum(snap["savings"] for day, snap in plans if day in realized), 2)
@@ -653,6 +663,10 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
             self.params.capacity_kwh,
             max_power_kw=max(self.params.max_charge_kw, self.params.grid_charge_kw),
             ev_configured=bool(ev_entity),
+            maintenance_hours={
+                slot.replace(minute=0)
+                for slot in active_slots(await self.async_maintenance_periods(start, now))
+            },
         )
         result["ev_sensor"] = bool(ev_entity)
         result["configured"] = {
@@ -664,7 +678,8 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
 
     async def async_sensor_check(self) -> dict[str, Any]:
         """Hours in which a configured energy sensor went backwards (left out
-        everywhere), over the last SOC_LOG_RETENTION_DAYS."""
+        everywhere) and battery maintenance periods, over the last
+        SOC_LOG_RETENTION_DAYS."""
         data = self.config_entry.data
         ids = [
             data[key]
@@ -678,21 +693,44 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
             if data.get(key)
         ]
         now = dt_util.utcnow()
+        start = now - timedelta(days=SOC_LOG_RETENTION_DAYS)
         negatives: dict[str, list[tuple[datetime, float]]] = {}
-        await async_hourly_energies(
-            self.hass, ids, now - timedelta(days=SOC_LOG_RETENTION_DAYS), now, negatives
-        )
-        return {
+        await async_hourly_energies(self.hass, ids, start, now, negatives)
+        result: dict[str, Any] = {
             "days": SOC_LOG_RETENTION_DAYS,
             "negative_hours": {
                 entity: [[ts.isoformat(), round(value, 3)] for ts, value in hours]
                 for entity, hours in negatives.items()
             },
         }
+        if self.config_entry.data.get(CONF_MAINTENANCE_ENTITY):
+            result["battery_maintenance"] = [
+                [begin.isoformat(), end.isoformat()]
+                for begin, end in await self.async_maintenance_periods(start, now)
+            ]
+        return result
 
     @property
     def stored(self) -> dict[str, Any]:
         return self._stored
+
+    @property
+    def maintenance_active(self) -> bool:
+        """The battery runs its own maintenance program right now."""
+        entity_id = self.config_entry.data.get(CONF_MAINTENANCE_ENTITY)
+        if not entity_id:
+            return False
+        state = self.hass.states.get(entity_id)
+        return state is not None and is_active_state(state.state)
+
+    async def async_maintenance_periods(
+        self, start: datetime, end: datetime
+    ) -> list[tuple[datetime, datetime]]:
+        """Battery maintenance periods from the recorder; [] without sensor."""
+        entity_id = self.config_entry.data.get(CONF_MAINTENANCE_ENTITY)
+        if not entity_id:
+            return []
+        return await async_active_periods(self.hass, entity_id, start, end)
 
     # ---------------------------------------------------------------- control
 
@@ -721,7 +759,9 @@ class OptimizerCoordinator(DataUpdateCoordinator[OptimizerData]):
         self._log_mode(dt_util.utcnow())
 
     async def _async_apply(self) -> None:
-        mode = self.desired_mode() if self.control_enabled else None
+        # during battery maintenance the battery ignores evcc anyway
+        active = self.control_enabled and not self.maintenance_active
+        mode = self.desired_mode() if active else None
         if mode is None:
             await self._async_release()
             return

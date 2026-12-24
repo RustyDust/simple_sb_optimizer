@@ -45,6 +45,7 @@ from .const import (
     CONF_HOUSE_ENERGY_ENTITY,
     CONF_HOUSE_INCLUDES_EV,
     CONF_LOAD_HISTORY_DAYS,
+    CONF_MAINTENANCE_ENTITY,
     CONF_MAX_CHARGE_KW,
     CONF_MAX_DISCHARGE_KW,
     CONF_MAX_SOC,
@@ -129,6 +130,9 @@ def _sources_fields(forecast_entries: list[ConfigEntry]) -> dict[Any, Any]:
         vol.Required(CONF_HOUSE_INCLUDES_EV, default=True): BooleanSelector(),
         vol.Optional(CONF_GRID_IMPORT_ENTITY): ENERGY_SENSOR,
         vol.Optional(CONF_GRID_EXPORT_ENTITY): ENERGY_SENSOR,
+        vol.Optional(CONF_MAINTENANCE_ENTITY): EntitySelector(
+            EntitySelectorConfig(domain=["sensor", "binary_sensor"])
+        ),
     }
 
 

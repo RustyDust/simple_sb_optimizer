@@ -184,3 +184,37 @@ def test_baseline_does_not_discharge_into_the_ev() -> None:
     )
     assert result["savings"] == 0.0
     assert result["soc_end_baseline"] == pytest.approx(50.0)
+
+
+def test_battery_maintenance_restarts_both_sides() -> None:
+    """The optimizer holds the battery (more energy than the baseline),
+    then the battery does a maintenance charge on its own. The maintenance
+    hours are skipped, the difference before is credited at the terminal
+    price, and both sides restart from the measured SoC."""
+    prices = [0.30] * 8
+    soc_log = {T0: 50.0, T0 + 4 * H: 90.0}
+    mode_log = modes(["hold"] * 2 + ["normal"] * 6)
+    maintenance = {T0 + 2 * H + q * Q for q in range(8)}  # 02:00-04:00
+    per_day, total = realized_savings(
+        [Period("d", rows(prices), P, 0.25, 0.08)],
+        series([0.0] * 8),
+        series([1.0] * 8),
+        {},
+        soc_log,
+        mode_log,
+        T0 + 8 * H,
+        maintenance,
+    )
+    d = per_day["d"]
+    assert d["hours"] == 6
+    assert d["maintenance_hours"] == 2
+    assert total["maintenance_hours"] == 2
+    # before maintenance the optimizer side has 2 / 0.95 kWh more stored
+    # (the baseline delivered 2 kWh AC from it), worth 2 kWh AC at 0.25
+    assert d["maintenance_settled"] == pytest.approx(2 / 0.95 * 0.95 * 0.25, abs=0.01)
+    # restart from the measured 90 %: no difference afterwards
+    assert d["soc_end_with_optimizer"] == d["soc_end_baseline"]
+    # holding: 2 kWh bought at 0.30, worth 2 * 0.25, no wear (baseline: wear)
+    expected = -2 * 0.30 + 2 * 0.25 + 2 * 0.03
+    assert d["savings"] == pytest.approx(expected, abs=0.01)
+    assert total["realized"] == pytest.approx(d["savings"], abs=0.006)

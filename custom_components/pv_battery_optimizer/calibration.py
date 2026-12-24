@@ -72,6 +72,7 @@ def battery_calibration(
     capacity_kwh: float,
     max_power_kw: float | None = None,
     ev_configured: bool = False,
+    maintenance_hours: set[datetime] | None = None,
 ) -> dict[str, Any]:
     """Efficiencies, standby consumption and data checks from hourly data
     (kWh keyed by UTC hour start) and the SoC log (% at 15-min slot starts).
@@ -79,10 +80,12 @@ def battery_calibration(
     With an EV sensor, hours it has no value for (e.g. dropped as negative)
     and the hour after EV charging (counters reporting late) are skipped as
     well. Hours with more battery energy than max_power_kw allows are
-    skipped and listed."""
+    skipped and listed, hours with battery maintenance (the battery follows
+    its own program) are skipped."""
     limit = max_power_kw * PLAUSIBLE_FACTOR + PLAUSIBLE_MARGIN_KWH if max_power_kw else None
     implausible: list[list[Any]] = []
     ev_skipped = 0
+    maintenance_skipped = 0
     # a sensor without any statistics would otherwise block everything
     ev_gaps = ev_configured and bool(ev)
     charge_ac = charge_stored = 0.0
@@ -103,6 +106,9 @@ def battery_calibration(
         h = house.get(hour)
         soc0, soc1 = soc_log.get(hour), soc_log.get(hour + HOUR)
         if exp is None or p is None or h is None or soc0 is None or soc1 is None:
+            continue
+        if maintenance_hours and hour in maintenance_hours:
+            maintenance_skipped += 1
             continue
         if ev.get(hour, 0.0) > EV_CHARGING_KWH:
             continue
@@ -178,6 +184,7 @@ def battery_calibration(
         "idle_hours": len(idle_drain),
         # skipped: no EV value, or right after EV charging
         "ev_skipped_hours": ev_skipped,
+        "maintenance_hours": maintenance_skipped,
         # skipped: more battery energy than the battery can take or give
         # [hour, battery AC kWh, SoC change kWh], most recent last
         "implausible_hours": len(implausible),

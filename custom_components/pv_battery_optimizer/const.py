@@ -19,6 +19,10 @@ CONF_GRID_IMPORT_ENTITY = "grid_import_entity"
 CONF_GRID_EXPORT_ENTITY = "grid_export_entity"
 # whether the house consumption sensor already contains the EV charging
 CONF_HOUSE_INCLUDES_EV = "house_includes_ev"
+# optional: entity that is on/true while the battery does its own
+# maintenance (e.g. the sonnenBatterie's full charge for battery care)
+CONF_MAINTENANCE_ENTITY = "maintenance_entity"
+MAINTENANCE_ACTIVE_STATES = frozenset({"on", "true", "1", "1.0", "active"})
 
 # entry.options
 CONF_CAPACITY = "capacity_kwh"
